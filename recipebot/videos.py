@@ -74,6 +74,9 @@ CHANNELS: tuple[tuple[str, str, str, str], ...] = (
     ("meatmen", "The Meatmen Channel", "https://www.youtube.com/@themeatmensg", "chinese"),
 )
 CHANNEL_TAGS = {c[0] for c in CHANNELS}
+# Videos added by hand (not found by a search or a channel read) that must never age out either.
+# "hardy" = the Instagram reels of @hardy35792 (the owner, 2026-11-14): Instagram is not read automatically.
+PINNED_TAGS = {"hardy"}
 CHANNEL_VIDEOS = 30  # latest uploads read per tab (videos, shorts) each day; refresh_channels(full=True) reads all
 CHANNEL_NEW = 10     # at most this many per channel per run count as "New this week" (a backfill is not new)
 
@@ -190,7 +193,7 @@ def refresh(out_dir: Path, day: date, searchers=None) -> int:
                     added.append({**v, "dish": en.replace(" recipe", ""), "dish_zh": zh.replace(" 做法", ""),
                                   "cuisine": cuisine, "tags": list(tags), "added": day.isoformat()})
     cutoff = date.fromordinal(day.toordinal() - KEEP_DAYS).isoformat()
-    kept = [v for v in videos if v.get("added", "") >= cutoff or CHANNEL_TAGS & set(v.get("tags") or [])]
+    kept = [v for v in videos if v.get("added", "") >= cutoff or (CHANNEL_TAGS | PINNED_TAGS) & set(v.get("tags") or [])]
     if added or len(kept) < len(videos):
         videos = (added + kept)[:MAX_VIDEOS]
         _save(path, videos)

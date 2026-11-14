@@ -316,9 +316,11 @@ html.mo .page-how:not([hidden]) { animation: pop .5s var(--spring); }
 .photo .fallback { position: absolute; inset: 0; display: grid; place-items: center; font-size: 4.6rem; }
 .photo.bilibili { background: linear-gradient(135deg, #fb7299, #23ade5); }
 .photo.youtube { background: linear-gradient(135deg, #ff4e45, #8a1c14); }
+.photo.instagram { background: linear-gradient(135deg, #f58529, #dd2a7b 55%, #8134af); }
 .photo .play { position: absolute; left: 50%; top: 50%; z-index: 1; transform: translate(-50%, -50%); width: 70px; height: 70px; display: grid; place-items: center; border-radius: 50%; background: rgba(0, 0, 0, .62); color: #fff; font-size: 1.6rem; padding-left: 4px; transition: transform .45s var(--spring); }
 .vframe { position: relative; aspect-ratio: 16/9; margin-bottom: 1rem; border-radius: 20px; overflow: hidden; background: #000; }
 .vframe iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.vframe.tall { aspect-ratio: 9/16; max-width: 420px; margin-inline: auto; background: #fff; } /* a reel is upright */
 .cbody { position: relative; padding: 1.4rem .2rem 0 0; flex: 1; }
 .cen { font: 800 1.55rem/1 var(--display); font-variation-settings: "wdth" 88, "opsz" 48; letter-spacing: -.03em; }
 .card:nth-child(5n+1) .cen { font-size: clamp(2rem, 3.6vw, 3.2rem); line-height: .94; }
@@ -584,7 +586,7 @@ html.mo #tilesD .tile.in { animation: pop-in .6s var(--spring) backwards; animat
             <span class="lab"><span>Videos (视频)</span><span class="q" aria-hidden="true">?</span></span>
             <span class="num" id="st-videos">0</span>
           </button>
-          <div class="def" id="def-videos" role="note"><div><b>How this is counted</b>Cooking videos from YouTube and Bilibili that the bot found, taken from the daily videos file. Each one plays in the pop-up.</div></div>
+          <div class="def" id="def-videos" role="note"><div><b>How this is counted</b>Cooking videos from YouTube and Bilibili that the bot found, plus Instagram reels added by hand, taken from the daily videos file. Each one plays in the pop-up.</div></div>
         </div>
 
         <div class="cell c-new" style="--k:3">
@@ -789,13 +791,18 @@ function ingredientList(r, tickable) {
 function embedUrl(r) {
   if (r.platform === "youtube") { const id = new URL(r.url).searchParams.get("v"); return id && `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}`; }
   if (r.platform === "bilibili") { const bv = (r.url.match(/\/video\/(BV[0-9A-Za-z]+)/) || [])[1]; return bv && `https://player.bilibili.com/player.html?bvid=${bv}&autoplay=0&high_quality=1`; }
+  // Instagram's own embed: the reel plays from Instagram, with the creator's name on it.
+  if (r.platform === "instagram") { const c = (r.url.match(/\/reel\/([\w-]+)/) || [])[1]; return c && `https://www.instagram.com/reel/${c}/embed/`; }
   return null;
 }
+const SITE_NAME = { youtube: "YouTube", bilibili: "Bilibili", instagram: "Instagram" };
+const siteName = r => SITE_NAME[r.platform] || "YouTube";
+const zhTitled = v => v.platform === "bilibili" || v.platform === "instagram"; // these titles are in Chinese
 
 function showDetail(r) {
   const d = $("#detail");
   const meta = r.video
-    ? [r.platform === "bilibili" ? "📺 Bilibili" : "▶ YouTube", r.channel, r.serves && `serves ${r.serves}`, r.minutes && `⏱ about ${r.minutes} min`].filter(Boolean).join("  ·  ")
+    ? [r.platform === "bilibili" ? "📺 Bilibili" : "▶ " + siteName(r), r.channel, r.serves && `serves ${r.serves}`, r.minutes && `⏱ about ${r.minutes} min`].filter(Boolean).join("  ·  ")
     : [mins(r), r.serves && `serves ${r.serves}`, r.kcal && `🔥 ${r.kcal} kcal`, r.rating && `⭐ ${r.rating.toFixed(1)}`, r.site].filter(Boolean).join("  ·  ");
   const embed = r.video && embedUrl(r);
   const steps = r.steps || [];
@@ -803,7 +810,7 @@ function showDetail(r) {
   d.replaceChildren(
     h("div", { class: "dhead" }, h("h3", { text: r.title }, zhOf(r) ? h("small", { text: `(${zhOf(r)})` }) : null), h("button", { class: "dclose", "aria-label": "Close", text: "✕", onclick: () => d.close() })),
     h("div", { class: "dbody" },
-      embed ? h("div", { class: "vframe" }, h("iframe", { src: embed, title: r.title, allow: "encrypted-media; fullscreen; picture-in-picture", allowfullscreen: "", referrerpolicy: "strict-origin-when-cross-origin" }))
+      embed ? h("div", { class: r.platform === "instagram" ? "vframe tall" : "vframe" }, h("iframe", { src: embed, title: r.title, allow: "encrypted-media; fullscreen; picture-in-picture", allowfullscreen: "", referrerpolicy: "strict-origin-when-cross-origin" }))
         : https(r.image) ? h("img", { class: "dimg", src: r.image, alt: "", referrerpolicy: "no-referrer" }) : null,
       h("div", { class: "dmeta", text: meta }),
       h("h4", { text: "Ingredients " }, h("span", { text: "(材料)" })),
@@ -812,7 +819,7 @@ function showDetail(r) {
       steps.length ? h("ol", { class: "steps" }, ...steps.map(t => h("li", { text: t }))) : null,
       h("div", { class: "dacts" },
         h("a", { class: "btn btn-main", href: r.url, target: "_blank", rel: "noopener noreferrer",
-          text: r.video ? (r.platform === "bilibili" ? "Open on Bilibili ↗" : "Open on YouTube ↗") : "Open the original recipe (看原食谱) →" }),
+          text: r.video ? `Open on ${siteName(r)} ↗` : "Open the original recipe (看原食谱) →" }),
         saveBtn(r, "btn btn-ghost"),
         h("a", { class: "btn btn-ghost", href: shareUrl(r), target: "_blank", rel: "noopener noreferrer", text: "💬 Send by WhatsApp" }))));
   updateSaveUI();
@@ -884,7 +891,7 @@ function card(r) {
   if (isNew(r)) box.append(h("span", { class: "new", text: "🆕 New" }));
   const fast = !r.video && r.minutes && r.minutes <= QUICK;
   const meta = r.video
-    ? [r.seconds ? `▶ ${Math.floor(r.seconds / 60)}:${String(r.seconds % 60).padStart(2, "0")} video` : "▶ Short video", r.platform === "bilibili" ? "Bilibili" : "YouTube"].join(" · ")
+    ? [r.seconds ? `▶ ${Math.floor(r.seconds / 60)}:${String(r.seconds % 60).padStart(2, "0")} video` : "▶ Short video", siteName(r)].join(" · ")
     : [mins(r), r.serves && `serves ${r.serves}`].filter(Boolean).join(" · ");
   // The whole card opens our own recipe window; the original site is one button inside it.
   return h("article", { class: "card" },
@@ -910,6 +917,8 @@ const CATS = () => [
   // the owner, 2026-10-27: one tile per favourite YouTube channel; the tag is recipebot/videos.py CHANNELS
   { k: "thepantryboy", en: "The Pantry Boy", zh: "YouTube 频道", e: "🧑‍🍳", test: r => has(r, "thepantryboy"), group: "t" },
   { k: "meatmen", en: "The Meatmen Channel", zh: "YouTube 频道", e: "🍖", test: r => has(r, "meatmen"), group: "t" },
+  // the owner, 2026-11-14: @hardy35792's reels, added by hand (tag is recipebot/videos.py PINNED_TAGS); they play from Instagram
+  { k: "hardy", en: "Hardy's home cooking", zh: "Instagram 家常菜", e: "👨‍🍳", test: r => has(r, "hardy"), group: "t" },
   ...TOPICS.map(([k, en, zh, e, test, group]) => ({ k, en, zh, e, test, group: group || "t" })),
   { k: "quick", en: `Under ${QUICK} min`, zh: `${QUICK}分钟内`, e: "⚡", test: r => r.minutes > 0 && r.minutes <= QUICK, group: "t" },
 ];
@@ -1011,7 +1020,7 @@ async function load() {
   let videos = [];
   try { const res = await fetch("daily/videos.json", { cache: "no-cache" }); if (res.ok) videos = await res.json(); } catch (_) { /* no videos yet */ }
   // A video is shown like a recipe card; its title goes in the big line (Chinese on Bilibili).
-  videos = videos.map(v => ({ ...v, video: true, zh: v.platform === "bilibili" ? v.title : "", title: v.platform === "bilibili" ? (v.dish || v.title) : v.title,
+  videos = videos.map(v => ({ ...v, video: true, zh: zhTitled(v) ? v.title : "", title: zhTitled(v) ? (v.dish || v.title) : v.title,
     minutes: null, ingredients: v.ingredients || [], serves: v.servings ? String(v.servings) : null }));
   const curated = (window.RECIPES || []);
   const seen = new Set(curated.map(r => r.url));

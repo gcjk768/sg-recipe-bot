@@ -143,3 +143,12 @@ def test_shorts_get_the_watch_url_the_player_needs():
     from recipebot.videos import _youtube_videos
     [v] = _youtube_videos([{"id": "abc", "url": "https://www.youtube.com/shorts/abc", "title": "t"}])
     assert v["url"] == "https://www.youtube.com/watch?v=abc" and v["seconds"] is None
+
+
+def test_hand_added_pinned_videos_never_age_out(tmp_path):
+    reel = {"platform": "instagram", "url": "https://www.instagram.com/reel/abc/", "title": "番茄炖牛腩", "added": "2026-01-01",
+            "tags": ["hardy"]}
+    old = {"platform": "youtube", "url": "https://www.youtube.com/watch?v=old", "title": "Old", "added": "2026-01-01", "tags": []}
+    (tmp_path / "videos.json").write_text(json.dumps([reel, old]), encoding="utf-8")
+    refresh(tmp_path, date(2026, 11, 14), {"youtube": lambda q: []})
+    assert [v["url"] for v in json.loads((tmp_path / "videos.json").read_text(encoding="utf-8"))] == [reel["url"]]
