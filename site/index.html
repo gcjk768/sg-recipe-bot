@@ -1020,7 +1020,8 @@ async function load() {
   let videos = [];
   try { const res = await fetch("daily/videos.json", { cache: "no-cache" }); if (res.ok) videos = await res.json(); } catch (_) { /* no videos yet */ }
   // A video is shown like a recipe card; its title goes in the big line (Chinese on Bilibili).
-  videos = videos.map(v => ({ ...v, video: true, zh: zhTitled(v) ? v.title : "", title: zhTitled(v) ? (v.dish || v.title) : v.title,
+  // (a video whose title is already English, like the translated Hardy recipes, gets no Chinese line)
+  videos = videos.map(v => ({ ...v, video: true, zh: zhTitled(v) && /[㐀-鿿]/.test(v.title) ? v.title : "", title: zhTitled(v) ? (v.dish || v.title) : v.title,
     minutes: null, ingredients: v.ingredients || [], serves: v.servings ? String(v.servings) : null }));
   const curated = (window.RECIPES || []);
   const seen = new Set(curated.map(r => r.url));
