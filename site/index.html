@@ -750,19 +750,76 @@ const NEW_DAYS = 7;
 const weekAgo = (() => { const d = new Date(); d.setDate(d.getDate() - (NEW_DAYS - 1)); return d.toLocaleDateString("en-CA"); })(); // YYYY-MM-DD
 const isNew = r => !!r.added && r.added >= weekAgo && !r.backfill; // backfill: a channel's back catalogue
 
-// ---- saved list (kept in this browser: localStorage) ----
+// ---- saved list: kept on the home server (api/list/<key>, recipebot/saves.py); this browser holds a copy ----
+// It used to live only in localStorage, which is per browser and per address, so the list "went missing" on
+// another phone, another address of this site, or when the browser cleared its storage. Now the list has a
+// random key that is put in the page address (?list=...): a bookmark, a home screen icon or the link sent by
+// WhatsApp opens the same list anywhere. Ticks (tickedItems) stay in this browser.
 const store = {
   get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (_) { return d; } },
-  set: (k, v) => localStorage.setItem(k, JSON.stringify(v)),
+  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) { /* private mode or full: the server copy still works */ } },
 };
 let saved = store.get("savedRecipes", []);   // full recipe objects, newest first
 let ticked = store.get("tickedItems", {});    // "url|index" -> true
+let pend = store.get("listPending", { add: [], remove: [] });   // changes the server has not confirmed yet
+let listKey = store.get("listKey", null);
+let syncFailed = false;
+const newKey = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const listLink = () => { const u = new URL(location.href); u.hash = ""; u.searchParams.set("list", listKey); return u.href; };
+function keepKey() {
+  store.set("listKey", listKey); store.set("listPending", pend);
+  try { if (new URLSearchParams(location.search).get("list") !== listKey) history.replaceState(null, "", listLink() + location.hash); } catch (_) { /* opened as a file */ }
+}
+{
+  const linked = new URLSearchParams(location.search).get("list");
+  // A list link opened in a browser with its own saves: they join that list. Or the first visit since lists
+  // moved to the server: this browser's old list goes up under a new key. Either way nothing is dropped.
+  if (linked && /^[A-Za-z0-9_-]{22,64}$/.test(linked) && linked !== listKey) { listKey = linked; pend = { add: saved, remove: [] }; }
+  else if (!listKey && saved.length) { listKey = newKey(); pend = { add: saved, remove: [] }; }
+  if (listKey) keepKey();
+}
 const isSaved = r => saved.some(x => x.url === r.url);
-function toggleSave(r) {
-  saved = isSaved(r) ? saved.filter(x => x.url !== r.url) : [r, ...saved];
+function savedChanged() {
   store.set("savedRecipes", saved);
+  saved.forEach(r => { if (!recipes.some(x => x.url === r.url)) recipes.push(r); });
   if (currentKey === "saved") route(); else if (currentKey === null) showHome();
   updateSaveUI();
+  if ($("#mylist").open) showList();
+}
+// Changes go up as "add this, remove that" and the answer is the whole list, so two phones on one list
+// do not overwrite each other. A change that could not be sent stays in pend and goes with the next one.
+let syncing = Promise.resolve();
+const syncList = () => (syncing = syncing.then(async () => {
+  if (!listKey) return;
+  const batch = { add: pend.add, remove: pend.remove };
+  let data;
+  try {
+    const res = await fetch("api/list/" + listKey, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(batch) });
+    if (!res.ok) throw new Error(res.status);
+    data = await res.json();
+  } catch (_) { syncFailed = true; return; }
+  syncFailed = false;
+  const sentAdd = new Set(batch.add.map(r => r.url)), sentRemove = new Set(batch.remove);
+  pend = { add: pend.add.filter(r => !sentAdd.has(r.url)), remove: pend.remove.filter(u => !sentRemove.has(u)) };   // what changed while it was on its way
+  store.set("listPending", pend);
+  const before = saved.map(r => r.url).join("\n"), have = new Set(data.saved.map(r => r.url)), gone = new Set(pend.remove);
+  saved = [...pend.add.filter(r => !have.has(r.url)), ...data.saved.filter(r => !gone.has(r.url))];
+  if (saved.map(r => r.url).join("\n") !== before) savedChanged(); else store.set("savedRecipes", saved);
+}));
+function queueChange(url, r) {
+  pend = { add: pend.add.filter(x => x.url !== url), remove: pend.remove.filter(u => u !== url) };
+  if (r) pend.add.unshift(r); else pend.remove.push(url);
+  if (!listKey) listKey = newKey();
+  keepKey();
+  syncList();
+}
+syncList();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) syncList(); });   // a tab left open picks up the other phone's changes
+function toggleSave(r) {
+  const on = isSaved(r);
+  saved = on ? saved.filter(x => x.url !== r.url) : [r, ...saved];
+  queueChange(r.url, on ? null : r);
+  savedChanged();
 }
 function updateSaveUI() {
   $("#listcount").textContent = saved.length ? `(${saved.length})` : "";
@@ -838,9 +895,8 @@ function addLink(rawUrl, name) {
   const title = name.trim() || (slug ? slug[0].toUpperCase() + slug.slice(1) : site);
   const r = { cuisine: "others", zh: "", title, url: u.href, site, minutes: null, serves: null, ingredients: [], steps: [], image: null };
   saved = [r, ...saved];
-  store.set("savedRecipes", saved);
-  if (!recipes.some(x => x.url === r.url)) recipes.push(r);
-  updateSaveUI();
+  queueChange(r.url, r);
+  savedChanged();
   return "";
 }
 
@@ -849,21 +905,26 @@ function showList() {
   const url = h("input", { type: "url", placeholder: "Paste a recipe link (粘贴菜谱链接) https://…", "aria-label": "Recipe link", class: "addin" });
   const name = h("input", { type: "text", placeholder: "Name, optional (菜名，可不填)", "aria-label": "Recipe name", class: "addin" });
   const msg = h("p", { class: "addmsg", role: "status" });
-  const add = () => { const err = addLink(url.value, name.value); if (err) msg.textContent = err; else showList(); };
+  const add = () => { const err = addLink(url.value, name.value); if (err) msg.textContent = err; };
   url.addEventListener("keydown", e => { if (e.key === "Enter") add(); });
   const adder = h("div", { class: "adder noprint" }, url, name, h("button", { class: "btn btn-main", text: "💾 Save link (保存链接)", onclick: add }), msg);
+  const keep = listKey ? h("div", { class: "adder noprint" },
+    h("p", { class: "addmsg", text: syncFailed ? "⚠ The home server could not be reached, so the newest changes are only on this phone for now. They are sent again next time. (暂时连不上家里的服务器，最新的更改先存在这部手机。)"
+      : "✅ Your list is kept on our home server. This link opens it on any phone or computer. (清单存在家里的服务器，用这个链接在任何手机或电脑都能打开。)" }),
+    h("a", { class: "btn btn-ghost", href: "https://wa.me/?text=" + encodeURIComponent("My recipe list (我的菜谱清单)\n" + listLink()), target: "_blank", rel: "noopener noreferrer", text: "Send my list link by WhatsApp (用 WhatsApp 发送清单链接)" }),
+    h("a", { href: listLink(), text: "My list link: press and hold to copy or bookmark (我的清单链接，长按可复制或加书签)" })) : null;
   const blocks = saved.map(r => h("section", { class: "lrec" },
     h("header", {},
       https(r.image) ? h("img", { src: r.image, alt: "", referrerpolicy: "no-referrer", class: "noprint" }) : null,
       h("div", { class: "lt" }, h("b", { text: r.title }), zhOf(r) ? h("span", { text: `(${zhOf(r)}) ` }) : null,
         h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer", class: "noprint", text: "Open the original recipe (看原食谱) →" }),
         h("span", { class: "printonly", text: r.url })),
-      h("button", { class: "lrm noprint", text: "Remove (删除)", onclick: () => { toggleSave(r); showList(); } })),
+      h("button", { class: "lrm noprint", text: "Remove (删除)", onclick: () => toggleSave(r) })),
     ingredientList(r, true)));
   d.replaceChildren(
     h("div", { class: "dhead" }, h("h3", { text: `❤ My list (我的清单) · ${saved.length}` }), h("button", { class: "dclose noprint", "aria-label": "Close", text: "✕", onclick: () => d.close() })),
     h("div", { class: "dbody" },
-      adder,
+      adder, keep,
       saved.length ? h("p", { class: "noprint", text: "Tick what you already have or have bought. (已有或买好的打勾。)" }) : null,
       ...(saved.length ? blocks : [h("p", { class: "lempty", text: "Nothing saved yet. Tap the ♡ on any dish. (还没有收藏，点 ♡ 就可以。)" })]),
       saved.length ? h("div", { class: "dacts noprint" },
@@ -1025,7 +1086,7 @@ async function load() {
     minutes: null, ingredients: v.ingredients || [], serves: v.servings ? String(v.servings) : null }));
   const curated = (window.RECIPES || []);
   const seen = new Set(curated.map(r => r.url));
-  // saved dishes stay even after they leave the feed (older than 3 months): they live in this browser
+  // saved dishes stay even after they leave the feed (older than 3 months): the saved list holds the whole recipe
   const live = new Set([...daily, ...curated, ...videos].map(r => r.url));
   recipes = [...daily.filter(r => !seen.has(r.url)), ...curated, ...videos, ...saved.filter(r => !live.has(r.url))].filter(r => https(r.url) && KITCHENS.some(k => k[0] === r.cuisine));
   const nVideos = recipes.filter(r => r.video).length;

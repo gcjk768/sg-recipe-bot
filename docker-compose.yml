@@ -53,6 +53,26 @@ services:
         max-size: "5m"
         max-file: "2"
 
+  # Saved lists ("My list") for the recipe website: recipebot/saves.py, standard library only, on a stock
+  # Python image. nginx passes /api/list/ to it; no port is published. It gets no .env and no secrets, a
+  # read-only file system, and can write only data/saves (one JSON file per list).
+  # After changing saves.py: docker compose restart recipe-saves
+  recipe-saves:
+    image: python:3.12-slim
+    container_name: recipe-saves
+    user: "1000:10"            # the NAS user, so the list files stay readable and editable from the host
+    read_only: true
+    command: ["python", "-I", "/app/saves.py"]
+    volumes:
+      - ./recipebot:/app:ro
+      - ./data/saves:/data
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
   # Public address for the recipe website: its own Tailscale node "recipes" with Funnel on 443, so the link is
   # https://recipes.<tailnet>.ts.net and the NAS node is not exposed. Only the static recipe-site is reachable.
   # First start: no key needed; open the login URL from "docker logs recipes-public" once (state is kept in data/tailscale).
