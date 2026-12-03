@@ -13,6 +13,9 @@ from pydantic import ValidationError
 from recipebot.models import ModelReply
 
 _MAX_SCAN_POSITIONS = 50
+# A real reply nests about 5 levels (reply > recipes > recipe > ingredients > ingredient). Our own limit, because
+# how deep json.loads goes before it raises RecursionError depends on the Python version (3.12.15 parses 5,000).
+_MAX_DEPTH = 32
 
 ALLOWED_TOP_LEVEL = ({"run", "recipes"}, {"error", "run", "recipes"})
 
@@ -115,8 +118,20 @@ def check_top_level_keys(obj: dict[str, Any]) -> None:
         )
 
 
+def _too_deep(obj: Any) -> bool:
+    """True when obj nests more than _MAX_DEPTH levels. Level by level, no recursion, stops at the limit."""
+    level = [obj]
+    for _ in range(_MAX_DEPTH):
+        level = [c for v in level if isinstance(v, (dict, list)) for c in (v.values() if isinstance(v, dict) else v)]
+        if not level:
+            return False
+    return True
+
+
 def parse_reply(text: str, extra_candidates: list[str] | None = None) -> Parsed:
     obj, lenient = extract_json_object(text, extra_candidates)
+    if _too_deep(obj):
+        raise ParseFailure(f"JSON nested too deeply (more than {_MAX_DEPTH} levels). Return the plain run and recipes object.")
     warnings: list[str] = []
     if lenient:
         warnings.append("reply was not bare JSON; the object was extracted leniently")

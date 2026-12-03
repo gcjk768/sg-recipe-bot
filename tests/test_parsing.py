@@ -82,11 +82,25 @@ def test_single_line_fence_and_language_tag():
     assert parse_reply("```\n" + body + "\n```").reply.recipes == []
 
 
-def test_deep_nesting_is_a_parse_failure_not_a_crash():
-    deep = "[" * 5000 + "]" * 5000
-    text = '{"run": {"category": "x"}, "recipes": ' + deep + "}"
-    with pytest.raises(ParseFailure):
-        parse_reply(text)
+@pytest.mark.parametrize("depth", [40, 5000, 200_000])
+def test_deep_nesting_is_a_parse_failure_not_a_crash(depth):
+    # The property: hostile nesting is a clean ParseFailure at every depth, whether our own limit catches it
+    # (40, 5000) or json.loads gives up first (200,000). It must not depend on where a Python version stops.
+    import time
+
+    deep = "[" * depth + "]" * depth
+    start = time.perf_counter()
+    for text in ('{"run": {"category": "x"}, "recipes": ' + deep + "}", '{"run": {"category": "x", "notes": ' + deep + '}, "recipes": []}'):
+        with pytest.raises(ParseFailure) as exc:
+            parse_reply(text)
+        assert "nested too deeply" in str(exc.value)
     with pytest.raises(ParseFailure) as exc:
         parse_reply(deep)
     assert "nested too deeply" in str(exc.value) or "JSON parse error" in str(exc.value)
+    assert time.perf_counter() - start < 5.0
+
+
+def test_normal_nesting_is_not_rejected():
+    recipe = make_recipe()
+    recipe["extra"] = {"a": [{"b": [{"c": [1]}]}]}  # deeper than any real reply, far under the limit
+    assert len(parse_reply(json.dumps(make_reply([recipe]))).reply.recipes) == 1
