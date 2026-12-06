@@ -5,6 +5,7 @@ services:
     # Dockge Update/Start then rebuilds from the code on disk instead of reusing the old image.
     pull_policy: build
     container_name: recipebot
+    mem_limit: 1g              # a runaway process cannot starve the NAS (2026-12-06)
     env_file: .env
     environment:
       PATH: "/fb:/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -40,6 +41,7 @@ services:
   recipe-site:
     image: nginx:1.27-alpine
     container_name: recipe-site
+    mem_limit: 64m              # a runaway process cannot starve the NAS (2026-12-06)
     ports:
       - "8780:80"
     volumes:
@@ -60,6 +62,7 @@ services:
   recipe-saves:
     image: python:3.12-slim
     container_name: recipe-saves
+    mem_limit: 128m              # a runaway process cannot starve the NAS (2026-12-06)
     user: "1000:10"            # the NAS user, so the list files stay readable and editable from the host
     read_only: true
     command: ["python", "-I", "/app/saves.py"]
