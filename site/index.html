@@ -532,10 +532,11 @@ html.mo #tilesD .tile.in { animation: pop-in .6s var(--spring) backwards; animat
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
 </style>
+<link rel="stylesheet" href="motion.css">
 </head>
 <body>
 <div class="shell">
-  <aside class="rail">
+  <aside class="rail" data-mk-nav>
     <a class="brand" href="#" aria-label="Home Kitchen, back to the start" onclick="event.preventDefault(); if (location.hash) location.hash = ''; else scrollTo({ top: 0 });">
       <span class="stamp" aria-hidden="true">家</span><span class="bt">Home<br>Kitchen</span><span class="zh">(家常菜谱)</span>
     </a>
@@ -632,7 +633,7 @@ html.mo #tilesD .tile.in { animation: pop-in .6s var(--spring) backwards; animat
       <div class="khead"><span class="knum" id="pemoji"></span><h2 id="ptitle"></h2><span class="kzh" id="pzh"></span><span class="kemoji" id="pcount"></span></div>
       <div class="grid" id="pgrid"></div>
       <div class="empty" id="empty" hidden>No recipes here yet. (这里还没有菜谱。)</div>
-      <nav class="pager" id="pager" aria-label="Pages"></nav>
+      <nav class="pager" data-p id="pager" aria-label="Pages"></nav>
     </section>
 
     <footer>
@@ -1052,7 +1053,9 @@ function route() {
   if (parts[0] === "search") return showPage("search", +parts[2] || 1, decodeURIComponent(parts[1] || ""));
   showPage(parts[0], +parts[1] || 1);
 }
-addEventListener("hashchange", route);
+addEventListener("hashchange", () => {   // motion kit: page change animation (the rail stays still)
+  if (document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches) document.startViewTransition(route); else route();
+});
 $("#quick").addEventListener("click", () => {
   quick = !quick;
   const parts = location.hash.replace(/^#\/?/, "").split("/");
