@@ -406,22 +406,16 @@ html.mo .mast .w { animation: line-up 1s var(--ease) backwards; animation-delay:
 html.mo .mast em::after { animation: underline .9s var(--ease) 1.05s backwards; }
 html.mo .mast .zhs { animation: pop-in .8s var(--spring) 1.1s backwards; }
 html.mo .intro { animation: rise .8s var(--ease) .55s backwards; }
-html.mo .cell { animation: pop-in .9s var(--spring) backwards; animation-delay: calc(var(--k, 0) * 90ms + .6s); }
+html.mo .cell:not([data-p]) { animation: pop-in .9s var(--spring) backwards; animation-delay: calc(var(--k, 0) * 90ms + .6s); }
 html.mo .c-tick { --r0: 0deg; }
 .cell:nth-child(2n) { --r0: 3deg; }
 html.mo #page:not([hidden]), html.mo #home:not([hidden]) { animation: rise .6s var(--ease); }
 html.mo .khead.flip { animation: rise .55s var(--ease); }
-/* grid cards enter one after another (the app rebuilds the grid on every page, filter and search, so this replays each time) */
-html.mo .card { animation: pop-in .7s var(--spring) backwards; animation-delay: calc(var(--i, 0) * 65ms); --r0: 2deg; }
-.card:nth-child(2) { --i: 1; } .card:nth-child(3) { --i: 2; } .card:nth-child(4) { --i: 3; } .card:nth-child(5) { --i: 4; } .card:nth-child(6) { --i: 5; }
-.card:nth-child(7) { --i: 6; } .card:nth-child(8) { --i: 7; } .card:nth-child(9) { --i: 8; } .card:nth-child(10) { --i: 9; } .card:nth-child(11) { --i: 10; } .card:nth-child(n+12) { --i: 11; }
+/* grid cards, tiles and bento cells rise with the scroll: the kit (motion.css, data-p) */
 /* home shelves and the footer arrive as they scroll into view (class set by the script below) */
 html.mo .rv:not(.in) { opacity: 0; }
 html.mo .rv.in { animation: rise .7s var(--ease) backwards; animation-delay: calc(var(--d, 0) * 70ms); }
 html.mo #tilesT .tile.in { animation: slide-x .8s var(--ease) backwards; animation-delay: calc(var(--d, 0) * 90ms); }
-html.mo #tilesM .tile.in { animation: pop-in .8s var(--spring) backwards; animation-delay: calc(var(--d, 0) * 80ms); --r0: -2deg; }
-html.mo #tilesK .tile.in { animation: slide-l .7s var(--ease) backwards; animation-delay: calc(var(--d, 0) * 60ms); }
-html.mo #tilesD .tile.in { animation: pop-in .6s var(--spring) backwards; animation-delay: calc(var(--d, 0) * 45ms); }
 
 /* ============ responsive: desktop rules above, tablet and phone overrides restated last ============ */
 @media (min-width: 1000px) {
@@ -533,6 +527,9 @@ html.mo #tilesD .tile.in { animation: pop-in .6s var(--spring) backwards; animat
 }
 </style>
 <link rel="stylesheet" href="motion.css">
+<style>/* after motion.css so it wins: the light/dark switch is a plain crossfade, not the kit's page-change lift */
+html.theme-swap::view-transition-old(root), html.theme-swap::view-transition-new(root) { animation: revert; }
+</style>
 </head>
 <body>
 <div class="shell">
@@ -598,7 +595,7 @@ html.mo #tilesD .tile.in { animation: pop-in .6s var(--spring) backwards; animat
           <div class="def" id="def-new" role="note"><div><b>How this is counted</b>Dishes and videos added in the last 7 days, today included, by each one's added date (your device's local time).</div></div>
         </div>
 
-        <div class="cell c-fresh" style="--k:4" id="freshrow">
+        <div class="cell c-fresh" data-p style="--k:4" id="freshrow">
           <button class="face" type="button" aria-expanded="false" aria-controls="def-fresh">
             <span class="lab"><span>Last refreshed (最近更新)</span><span class="q" aria-hidden="true">?</span></span>
             <span><span class="ago" id="ago" role="status"></span><p class="updated" id="updated"></p></span>
@@ -606,9 +603,9 @@ html.mo #tilesD .tile.in { animation: pop-in .6s var(--spring) backwards; animat
           <div class="def" id="def-fresh" role="note"><div><b>How this is measured</b>The time the bot last wrote the daily recipe feed (the file's Last-Modified time). The bot adds something every morning, so a feed older than 36 hours is flagged as not updated.</div></div>
         </div>
 
-        <button class="cell c-dice" id="surprise" style="--k:5"><span class="dice" aria-hidden="true">🎲</span><span class="t">Surprise me<small>(随便煮)</small></span></button>
+        <button class="cell c-dice" data-p id="surprise" style="--k:5"><span class="dice" aria-hidden="true">🎲</span><span class="t">Surprise me<small>(随便煮)</small></span></button>
 
-        <div class="cell c-tick" style="--k:6" aria-hidden="true"><div class="track" id="track"></div></div>
+        <div class="cell c-tick" data-p style="--k:6" aria-hidden="true"><div class="track" id="track"></div></div>
       </div>
     </section>
 
@@ -956,7 +953,7 @@ function card(r) {
     ? [r.seconds ? `▶ ${Math.floor(r.seconds / 60)}:${String(r.seconds % 60).padStart(2, "0")} video` : "▶ Short video", siteName(r)].join(" · ")
     : [mins(r), r.serves && `serves ${r.serves}`].filter(Boolean).join(" · ");
   // The whole card opens our own recipe window; the original site is one button inside it.
-  return h("article", { class: "card" },
+  return h("article", { class: "card", "data-p": "" },
     h("button", { class: "cardlink", "aria-label": `${r.title}. Show the recipe`, onclick: () => showDetail(r) },
       box,
       h("div", { class: "cbody" },
@@ -1133,7 +1130,10 @@ sizeBtn.addEventListener("click", () => setBig(!document.documentElement.classLi
   const setTheme = (t, keep) => {
     const go = () => { root.dataset.theme = t; paintTheme(); };
     if (keep) { try { localStorage.setItem("rk-theme", t); } catch (e) {} }
-    if (document.startViewTransition && !still) document.startViewTransition(go); else go();
+    if (document.startViewTransition && !still) {   // plain crossfade: the kit's page-change lift is for navigation only
+      root.classList.add("theme-swap");
+      document.startViewTransition(go).finished.finally(() => root.classList.remove("theme-swap"));
+    } else go();
   };
   if (tbtn) {
     tbtn.addEventListener("click", () => setTheme(root.dataset.theme === "dark" ? "light" : "dark", true));
@@ -1288,11 +1288,11 @@ sizeBtn.addEventListener("click", () => setBig(!document.documentElement.classLi
       io.unobserve(e.target); e.target.classList.add("in");
       if (e.target.classList.contains("tile")) tcFor(e.target);
     }), { rootMargin: "0px 0px -6% 0px", threshold: .05 });
-    const mark = (el, i) => { el.classList.add("rv"); el.style.setProperty("--d", i); io.observe(el); };
+    const mark = (el, i, kit) => { if (kit) el.setAttribute("data-p", ""); else { el.classList.add("rv"); el.style.setProperty("--d", i); } io.observe(el); };   // kit: scroll reveal from motion.css; the tile still wants the observer for its count-up
     qa(".homeh").forEach(el => mark(el, 0));
     mark(q("footer"), 0);
     qa("#tilesT, #tilesM, #tilesK, #tilesD").forEach(box => new MutationObserver(list => list.forEach(rec => rec.addedNodes.forEach(n => {
-      if (n.nodeType === 1 && n.classList.contains("tile")) mark(n, [...box.children].indexOf(n) % 6);
+      if (n.nodeType === 1 && n.classList.contains("tile")) mark(n, [...box.children].indexOf(n) % 6, box.id !== "tilesT");
     }))).observe(box, { childList: true }));
   }
   // the app paints each tile's cover photo as an inline background; copy it into --img so the CSS can cut it into an arch or a circle
