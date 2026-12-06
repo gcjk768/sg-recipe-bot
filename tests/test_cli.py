@@ -62,7 +62,7 @@ def test_bad_config_value(monkeypatch, capsys):
 
 
 def test_bad_topic_in_chat_id(monkeypatch, capsys):
-    monkeypatch.setenv("TELEGRAM_CHAT_ID", "<TELEGRAM_CHAT_ID>/general")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-1009999238167/general")
     assert main(ENV_ARGS + ["check-config"]) == 2
     assert "TELEGRAM_CHAT_ID" in capsys.readouterr().err
 

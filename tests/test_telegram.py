@@ -24,8 +24,8 @@ def test_send_message_payload():
 
 def test_send_message_to_forum_topic():
     session = telegram_ok_session()
-    _client(session).send_message("<TELEGRAM_CHAT_ID>/2765", "hi", parse_mode=None, disable_preview=False)
-    assert session.posts[0]["json"] == {"chat_id": "<TELEGRAM_CHAT_ID>", "message_thread_id": <THREAD_ID>, "text": "hi"}
+    _client(session).send_message("-1009999238167/2765", "hi", parse_mode=None, disable_preview=False)
+    assert session.posts[0]["json"] == {"chat_id": "-1009999238167", "message_thread_id": 2765, "text": "hi"}
 
 
 def test_send_messages_pauses_between_parts():

@@ -83,7 +83,7 @@ def _chat_id(name: str) -> str | None:
     value = _env(name)
     _, sep, topic = (value or "").partition("/")
     if sep and not topic.isdigit():
-        raise ConfigError(f"{name} must be CHAT or CHAT/TOPIC_NUMBER (like <TELEGRAM_CHAT_ID>/2765), got {value!r}")
+        raise ConfigError(f"{name} must be CHAT or CHAT/TOPIC_NUMBER (like -1009999238167/2765), got {value!r}")
     return value
 
 
