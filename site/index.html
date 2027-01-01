@@ -376,6 +376,9 @@ html.mo dialog[open]::backdrop { animation: fade .45s ease; }
 .steps { list-style: none; padding: 0; display: grid; gap: 1.1rem; counter-reset: step; }
 .steps li { counter-increment: step; position: relative; padding-left: 3.6rem; line-height: 1.55; }
 .steps li::before { content: counter(step); position: absolute; left: 0; top: -.1rem; width: 2.6rem; height: 2.6rem; display: grid; place-items: center; border-radius: 50%; background: var(--tomato); color: var(--on-blk); font: 800 1.2rem var(--display); }
+/* what the bot changed or noted about a daily recipe (daily.json: note, adapted); same block as .lrec */
+.dnote { margin: 1.8rem 0 0; padding: 1.1rem 1.2rem; border-radius: 24px; background: var(--bg); line-height: 1.5; }
+.dnote b { display: block; margin-bottom: .3rem; }
 .dacts { display: flex; flex-wrap: wrap; gap: .8rem; margin-top: 1.8rem; }
 .dacts .btn { min-height: 54px; font-size: 1em; }
 .lrec { border-radius: 24px; padding: 1.1rem 1.2rem; margin-bottom: 1.2rem; background: var(--bg); }
@@ -860,7 +863,7 @@ function showDetail(r) {
     ? [r.platform === "bilibili" ? "📺 Bilibili" : "▶ " + siteName(r), r.channel, r.serves && `serves ${r.serves}`, r.minutes && `⏱ about ${r.minutes} min`].filter(Boolean).join("  ·  ")
     : [mins(r), r.serves && `serves ${r.serves}`, r.kcal && `🔥 ${r.kcal} kcal`, r.rating && `⭐ ${r.rating.toFixed(1)}`, r.site].filter(Boolean).join("  ·  ");
   const embed = r.video && embedUrl(r);
-  const steps = r.steps || [];
+  const steps = r.steps || [], tips = r.tips || [];
   const noText = r.video && !(r.ingredients || []).length;
   d.replaceChildren(
     h("div", { class: "dhead" }, h("h3", { text: r.title }, zhOf(r) ? h("small", { text: `(${zhOf(r)})` }) : null), h("button", { class: "dclose", "aria-label": "Close", text: "✕", onclick: () => d.close() })),
@@ -872,6 +875,9 @@ function showDetail(r) {
       noText ? h("p", { text: "This video has no written recipe yet. Please watch it above. (这个视频还没有文字食谱，请看上面的视频。)" }) : ingredientList(r, false),
       steps.length ? h("h4", { text: "Steps " }, h("span", { text: "(做法)" })) : null,
       steps.length ? h("ol", { class: "steps" }, ...steps.map(t => h("li", { text: t }))) : null,
+      tips.length ? h("h4", { text: "Tips " }, h("span", { text: "(小贴士)" })) : null,
+      tips.length ? h("ul", { class: "ing" }, ...tips.map(t => h("li", { text: t }))) : null,
+      r.note && r.adapted ? h("p", { class: "dnote" }, h("b", { text: "Changed from the original recipe (和原食谱有些不同)" }), r.note) : null,   // a note on an unchanged recipe is the bot's log talk
       h("div", { class: "dacts" },
         h("a", { class: "btn btn-main", href: r.url, target: "_blank", rel: "noopener noreferrer",
           text: r.video ? `Open on ${siteName(r)} ↗` : "Open the original recipe (看原食谱) →" }),

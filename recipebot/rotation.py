@@ -89,10 +89,24 @@ def bake_slots(day: date) -> list[Slot]:
 
 
 # the owner, 2026-10-18: one chicken breast salad a day that he can take away for breakfast, a different style each day.
+# 2027-01-01: 15 more styles, old and new taking turns. After 60 salads the first 15 kept coming round
+# and the slot failed 9 times in a month (every salad the model found was already sent).
 CHICKEN_SALADS = (
-    "Caesar with a light yogurt dressing", "Greek", "Japanese sesame (goma)", "Thai", "Vietnamese",
-    "Chinese shredded chicken (liang ban ji si)", "Korean", "Mexican", "Cobb", "curry chicken salad",
-    "Italian pesto", "Waldorf", "Malay kerabu", "Middle Eastern fattoush", "Cantonese ginger scallion",
+    "Caesar with a light yogurt dressing", "Sichuan bang bang chicken",
+    "Greek", "Thai larb with herbs and lime",
+    "Japanese sesame (goma)", "Indonesian gado gado with peanut sauce",
+    "Thai", "Japanese soba noodle",
+    "Vietnamese", "chicken shawarma with garlic yogurt sauce",
+    "Chinese shredded chicken (liang ban ji si)", "Moroccan couscous and chickpea",
+    "Korean", "Indian tandoori chicken with cucumber raita",
+    "Mexican", "Chinese glass noodle (liang ban fen si)",
+    "Cobb", "Vietnamese rice noodle (bun ga)",
+    "curry chicken salad", "Nicoise style with green beans, egg and potato",
+    "Italian pesto", "buffalo chicken with a yogurt ranch dressing",
+    "Waldorf", "teriyaki chicken and edamame",
+    "Malay kerabu", "honey mustard with apple and cabbage slaw",
+    "Middle Eastern fattoush", "quinoa, lemon and herb",
+    "Cantonese ginger scallion", "roasted sweet potato and spinach",
 )
 
 
@@ -101,22 +115,41 @@ def chicken_salad_slot(day: date) -> Slot:
     style = CHICKEN_SALADS[day.toordinal() % len(CHICKEN_SALADS)]
     return Slot(
         "high_protein",
-        f"takeaway breakfast: a {style} chicken breast salad, made the night before, "
-        "that travels in a lunchbox and is eaten cold",
+        f"takeaway breakfast: a chicken breast salad ({style}), made the night before, "
+        "that travels in a lunchbox and is eaten cold. If every such salad you find is in already_sent, "
+        "pick a different cold chicken breast lunchbox dish in that style (a grain bowl, cold noodles or a wrap) "
+        "rather than return an error",
     )
 
 
-APPLIANCES = (  # the owner, 2026-10-17: one recipe a day for his appliances, one after another
-    ("ninja_multicooker", "one pot dinner or soup in the Ninja multi cooker"),
-    ("vitamix_blender", "smoothie, soup, sauce or dip in the Vitamix"),
-    ("magimix_processor", "dough, dip, slaw or paste in the Magimix"),
+# the owner, 2026-10-17: one recipe a day for his appliances, one after another.
+# 2027-01-01: each turn names one idea from the list (like BAKES), so the search starts somewhere new
+# instead of at the same "soup or dip" every third day. Every idea fits its category's time cap.
+APPLIANCES = (
+    ("ninja_multicooker", "one pot dinner or soup in the Ninja multi cooker", (
+        "pressure cooked chicken curry", "pork rib and lotus root soup", "one pot chicken rice", "beef stew",
+        "lentil dal", "chicken and mushroom congee", "chilli con carne", "braised soy sauce chicken",
+        "pumpkin soup", "steamed fish with ginger", "pulled chicken for wraps", "tomato and egg drop soup",
+    )),
+    ("vitamix_blender", "smoothie, soup, sauce or dip in the Vitamix", (
+        "green smoothie", "oat milk", "tomato soup blended hot", "hummus", "satay peanut sauce",
+        "banana oat pancake batter", "frozen fruit sorbet", "mushroom soup", "sesame salad dressing",
+        "smoothie bowl", "chilli sauce for chicken rice", "black sesame paste",
+    )),
+    ("magimix_processor", "dough, dip, slaw or paste in the Magimix", (
+        "coleslaw", "basil pesto", "fish paste for fishballs or otah", "cauliflower fried rice", "falafel mix",
+        "curry paste (rempah)", "scone dough", "chicken patties", "carrot and cabbage slaw with sesame dressing",
+        "energy balls", "potato rosti", "yogurt flatbread dough",
+    )),
 )
 
 
 def appliance_slots(day: date) -> list[Slot]:
-    """One recipe for the day's appliance, walking through APPLIANCES by date."""
-    category, theme = APPLIANCES[day.toordinal() % len(APPLIANCES)]
-    return [Slot(category, theme)]
+    """One recipe for the day's appliance, walking through APPLIANCES by date; each appliance's own
+    turns walk through its idea list."""
+    category, theme, ideas = APPLIANCES[day.toordinal() % len(APPLIANCES)]
+    idea = ideas[(day.toordinal() // len(APPLIANCES)) % len(ideas)]
+    return [Slot(category, f"{theme}, for example {idea}")]
 
 
 def daily_plan(day: date) -> list[tuple[str | None, Slot]]:
@@ -131,7 +164,11 @@ def daily_plan(day: date) -> list[tuple[str | None, Slot]]:
         for i in range(PER_MEAL):
             protein = PROTEINS[(shift + i) % len(PROTEINS)]
             style = STYLES[(day.toordinal() * 3 + len(plan)) % len(STYLES)]
-            plan.append((meal, Slot("high_protein", f"{meal} meal prep for workouts, built around {protein}, {style} style")))
+            # 2027-01-01: the cuisine was forced ("Teochew style canned tuna") and the model rebuilt recipes to fit.
+            plan.append((meal, Slot("high_protein", (
+                f"{meal} meal prep for workouts, built around {protein}. {style} style is a preference, not a rule: "
+                f"if no real {style} recipe fits, use any cuisine, and pick another dish rather than change "
+                "a recipe's ingredients or quantities to fit"))))
     plan += [(None, slot) for slot in bake_slots(day)]
     plan.append(("breakfast", chicken_salad_slot(day)))
     return plan  # the appliance recipes are a separate run, see appliance_slots

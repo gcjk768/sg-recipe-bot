@@ -178,6 +178,8 @@ def test_history_duplicates(tmp_path):
         result = validate_reply(_reply([same_url, same_title, fresh]), "high_protein", history=history, fetcher=None, check_pages=False)
         assert [r.title for r in result.accepted] == ["Fresh dish"]
         assert "already sent" in result.rejected[0].reason and "same title" in result.rejected[1].reason
+        # the retry is a fresh model call: it can only avoid the page when the reason names it
+        assert "https://example.com/recipes/12345/" in result.rejected[0].reason
 
 
 def test_in_run_duplicates():
@@ -220,6 +222,14 @@ def test_page_check_keeps_a_bot_walled_page():
     wall = FakeResponse(403, body='<title>Just a moment...</title><script src="/cdn-cgi/challenge-platform/x.js"></script>')
     result = validate_reply(_reply([make_recipe()]), "high_protein", history=None, fetcher=_fetcher({URL: wall}))
     assert len(result.accepted) == 1 and any("bot check" in w for w in result.warnings)
+
+
+def test_a_bake_on_a_page_nobody_can_read_is_dropped():
+    """A bake is only as good as its quantities: behind a bot check they can be neither rated nor rewritten from the page."""
+    wall = FakeResponse(403, body='<title>Just a moment...</title><script src="/cdn-cgi/challenge-platform/x.js"></script>')
+    bake = make_recipe(category="baking_cakes", protein_per_serving_g=None)
+    result = validate_reply(_reply([bake], category="baking_cakes"), "baking_cakes", history=None, fetcher=_fetcher({URL: wall}))
+    assert result.accepted == [] and "another site" in result.rejected[0].reason and URL in result.rejected[0].reason
 
 
 def test_page_check_requires_fetcher():

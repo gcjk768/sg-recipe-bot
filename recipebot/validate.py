@@ -268,7 +268,7 @@ def validate_reply(
         title_key = normalise_title(recipe.title)
         if history is not None:
             if history.has_url(recipe.source.url):
-                result.rejected.append(Rejection(index, recipe.title, "source.url was already sent"))
+                result.rejected.append(Rejection(index, recipe.title, f"source.url was already sent ({recipe.source.url})"))
                 continue
             if history.has_title(recipe.title):
                 result.rejected.append(Rejection(index, recipe.title, "a recipe with the same title was already sent"))
@@ -283,6 +283,10 @@ def validate_reply(
             if fetcher is None:
                 raise ValueError("check_pages requires a fetcher")
             problem = check_source_page(recipe, fetcher)
+            if problem == BOT_WALLED and brief_category == "baking_cakes":
+                # A bake is only as good as its quantities. Behind a bot check the page can be neither
+                # rated nor rewritten from (Pipeline._from_page), so the model picks another page.
+                problem = f"source page is behind a bot check and cannot be read, choose a bake from another site ({recipe.source.url})"
             if problem == BOT_WALLED:
                 # ponytail: a walled page is kept unverified; a made up URL on such a site would slip through.
                 result.warnings.append(f"{recipe.title}: source page is behind a bot check, link not verified ({recipe.source.url})")

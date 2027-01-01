@@ -16,7 +16,7 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from recipebot.brief import BriefInputs, build_brief
-from recipebot.candidates import format_candidate_pages, gather_candidates
+from recipebot.candidates import build_candidate_page, format_candidate_pages, gather_candidates
 from recipebot.categories import get_category, is_known
 from recipebot.config import ConfigError, Settings
 from recipebot.history import History
@@ -29,6 +29,7 @@ from recipebot.rotation import Rotation, Slot, appliance_slots, daily_plan
 from recipebot.site_export import safe_export
 from recipebot.videos import safe_refresh as refresh_videos
 from recipebot.telegram import TelegramClient, TelegramError
+from recipebot.textutil import normalise_url, single_line
 from recipebot.validate import main_ingredient, validate_reply
 from recipebot.vault import Vault
 from recipebot.web import Fetcher
@@ -41,11 +42,20 @@ PAUSE_BETWEEN_MESSAGES = 1.0
 MAX_MODEL_ATTEMPTS = 2
 
 DIAGNOSE_SYSTEM = (
-    "You triage failures of RecipeBot, a Python bot in a Docker container on a Synology NAS. Once a day "
+    "You triage failures of RecipeBot, a Python bot in a Docker container on a UGREEN NAS. Once a day "
     "it asks `claude -p` (signed in with CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`) for a recipe as "
     "JSON, validates it, and posts it to Telegram. The owner reads your reply on a phone and cannot run a "
     "debugger. Given the failure alert, reply in at most 4 short plain-text lines: the likely cause, then the "
     "exact fix (a command, an .env variable, or 'transient, it retries tomorrow'). No markdown, no preamble."
+)
+
+# A bake fails on a wrong quantity, and two were written from memory because the model could not open the
+# page (2026-12-08, 2027-01-01). These categories get one more short model call, see Pipeline._from_page.
+REWRITTEN_FROM_PAGE = {"baking_cakes"}
+FROM_PAGE_THEME = (
+    "Write up the recipe on the candidate page, and only that one. Keep its ingredients, quantities, oven "
+    "temperature and times as the page gives them (convert cups, ounces and Fahrenheit to metric). Add, drop "
+    "or swap nothing unless a rule in section 3 forces it, and then say so in tips."
 )
 
 TRUNCATED_MESSAGE = (
@@ -90,7 +100,7 @@ class RunReport:
         if self.problems:
             lines.append("needs attention: " + "; ".join(self.problems))
         if self.notes:
-            lines.append("model notes: " + self.notes)
+            lines.append("model notes: " + single_line(self.notes))  # one line: the website reads it back (site_export.run_note)
         if self.detail:
             lines.append(self.detail)
         return "\n".join(lines)
@@ -307,6 +317,8 @@ class Pipeline:
                 self.history.finish_run(run_row, report.status, len(report.posted), report.summary())
             except Exception:  # noqa: BLE001
                 log.exception("could not record the run")
+            if report.posted:  # again: the export in _record_sent ran before the summary (and so the note) was stored
+                safe_export(self.history, self.settings.site_export_dir, self.fetcher, self.tz)
         if not dry_run and not report.ok:
             self.vault.log("❌", f"run failed ({report.status})", f"{report.category} · {report.detail[:200]}", when=self.now())  # ❌
             alert = report.alert_text(count)
@@ -327,18 +339,46 @@ class Pipeline:
         log.info(report.summary())
         return report
 
+    def planned_runs(self, day: date) -> int:
+        """How many scheduled runs the day has. The loop resumes a day that has fewer (scheduler.day_status)."""
+        return len(daily_plan(day)) + len(appliance_slots(day))
+
+    def _resume_point(self, day: date) -> tuple[int, float]:
+        """(scheduled runs already recorded for the day, seconds left of the pause owed after the last one)."""
+        runs = [r for r in self.history.runs_for_day(day) if not (r.run_id or "").startswith(MANUAL_PREFIX)]
+        if not runs:
+            return 0, 0.0
+        killed = sum(r.unfinished for r in runs)
+        if killed:  # the loop used to report this and drop the day; now the day goes on, so say it here
+            log.warning("%s: %d run(s) started and never finished (stopped mid run); not repeated", day, killed)
+            self.vault.log("⚠️", "unfinished run", f"{day.isoformat()} · {killed} started but never finished", when=self.now())  # ⚠️
+        since = (self.now() - datetime.fromisoformat(runs[-1].started_at)).total_seconds()
+        return len(runs), max(0.0, DAILY_PAUSE - since)
+
     def run_daily(self, day: date) -> list[RunReport]:
         """The scheduled day: one run per recipe in rotation.daily_plan, so one bad recipe or a
-        truncated reply costs a single post, and each run sees the ones posted before it."""
-        reports = self._run_plan(day, "daily run", [(m, s) for m, s in daily_plan(day)])
+        truncated reply costs a single post, and each run sees the ones posted before it.
+        After a restart the day carries on at the first slot that has no run row (2026-12-14: a restart
+        at 09:09 cost the bake, the salad and the appliance recipe). A slot that started is never run twice."""
+        meals = [(m, s) for m, s in daily_plan(day)]
         # the owner, 2026-10-17: the appliance recipes are their own run, never mixed into the meal and bake plan.
-        reports += self._run_plan(day, "appliance run", [(None, s) for s in appliance_slots(day)])
+        appliances = [(None, s) for s in appliance_slots(day)]
+        done, owed = self._resume_point(day)
+        if done:
+            log.info("%s already has %d of %d runs: carrying on with the rest", day, done, len(meals) + len(appliances))
+        reports = self._run_plan(day, "daily run", meals[done:], owed if done < len(meals) else 0.0)
+        reports += self._run_plan(day, "appliance run", appliances[max(0, done - len(meals)):])
+        # ponytail: a restart between the last recipe and this line skips that day's videos; a marker file if it bites.
         refresh_videos(self.settings.site_export_dir, day, self.llm, self.fetcher)  # videos last (the owner): recipes first
         return reports
 
-    def _run_plan(self, day: date, name: str, plan: list) -> list[RunReport]:
+    def _run_plan(self, day: date, name: str, plan: list, first_wait: float = 0.0) -> list[RunReport]:
         reports = []
+        if not plan:
+            return reports
         self.vault.log("🚀", f"{name} started", f"{day.isoformat()} · {len(plan)} recipes planned", when=self.now())  # 🚀
+        if first_wait:
+            self.sleep(first_wait)  # resumed mid-day: the rest of the pause since the slot before the restart
         for i, (meal, slot) in enumerate(plan):
             if i:
                 self.sleep(DAILY_PAUSE)
@@ -359,7 +399,8 @@ class Pipeline:
             servings=servings,
             theme=slot.theme,
             recent_mains=self.history.recent_mains(settings.recent_mains),
-            already_sent=self.history.already_sent_lines(days=settings.history_days, max_lines=settings.history_max_lines),
+            already_sent=self.history.already_sent_lines(
+                days=settings.history_days, max_lines=settings.history_max_lines, now=self.now()),  # the pipeline's clock, not the wall clock
             candidate_pages=self._candidate_pages(category.key),
             recent_menu=self.vault.recent_menu(self.now()),
         )
@@ -404,6 +445,8 @@ class Pipeline:
             report.status = "nothing_posted"
             report.detail = "no recipe survived validation" if reply.recipes else "the model returned no recipes"
             return
+        if category.key in REWRITTEN_FROM_PAGE and check_pages:
+            accepted = [self._from_page(recipe, servings, report) for recipe in accepted]
 
         incomplete = 0
         for i, recipe in enumerate(accepted):
@@ -464,6 +507,39 @@ class Pipeline:
             report.detail = f"{len(report.posted)} of {len(accepted)} recipe(s) posted, {incomplete} incomplete"
         else:
             report.status = "posted"
+
+    def _from_page(self, recipe, servings: int, report: RunReport):
+        """A second, short model call for a bake: the page's own schema.org recipe text goes into the brief
+        as the only candidate page, so the quantities come from the page and not from the model's memory
+        (its own page reader is refused by some baking sites). Anything that goes wrong keeps the first
+        version: this step must never cost a post."""
+        kept = f"{recipe.title}: not rewritten from its page"
+        page = build_candidate_page(recipe.source.url, self.fetcher)
+        if page is None:
+            report.warnings.append(f"{kept} (the page could not be read or has no schema.org Recipe data)")
+            return recipe
+        inputs = BriefInputs(run_id=report.run_id, category=recipe.category, count=1, servings=servings,
+                             theme=FROM_PAGE_THEME, candidate_pages=format_candidate_pages([page]))
+        try:
+            result = self.llm.complete(self.system_prompt, build_brief(self.brief_template, inputs), web_search=False)
+            report.model_calls += 1
+            log.info("model %s stop=%s in=%d out=%d cached=%d (rewrite from the page, no web search)",
+                     result.model, result.stop_reason, result.input_tokens, result.output_tokens, result.cache_read_tokens)
+            reply = parse_reply(result.text, result.text_blocks).reply
+            checked = validate_reply(reply, recipe.category, history=self.history, fetcher=None, check_pages=False)
+        except Exception as exc:  # noqa: BLE001 - a Shutdown still passes, it is a BaseException
+            report.warnings.append(f"{kept} ({type(exc).__name__}: {str(exc)[:160]})")
+            return recipe
+        same_page = normalise_url(recipe.source.url)
+        for rewritten in checked.accepted:
+            if normalise_url(rewritten.source.url) == same_page:
+                log.info("%s rewritten from the page's own recipe text (%d characters); first pass notes: %s",
+                         recipe.title, len(page.content), report.notes or "none")
+                # The first pass notes describe a version that is no longer the one posted.
+                report.notes = " ".join(p for p in ("Rewritten from the page's own recipe text.", reply.run.notes) if p)
+                return rewritten
+        report.warnings.append(f"{kept} ({'; '.join(str(r) for r in checked.rejected) or reply.error or 'no recipe for that page came back'})")
+        return recipe
 
     def _record_sent(self, recipe, report: RunReport) -> bool:
         """Writes the posted recipe to the history table. Returns False (and says so in the report)

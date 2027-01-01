@@ -51,6 +51,26 @@ def test_export_newest_first_and_images_cached(tmp_path):
         assert len(fetcher.calls) == 2  # second export reads photos from images.json
 
 
+def test_export_carries_tips_the_run_note_and_an_adapted_flag(tmp_path):
+    """Until 2027-01-01 the page showed none of it: 57 of 99 posts had been changed by the model, unseen."""
+    with History(tmp_path / "h.sqlite") as history:
+        for n, (title, note) in enumerate((("As Written", "Scaled from 4 servings to 2."),
+                                           # the line after the note is the run's own detail: never on the public page
+                                           ("Reworked", "Swapped the pancetta for bacon, which FairPrice stocks.\n"
+                                                        "TelegramError: https://api.telegram.org/bot123:ABC/sendMessage"),
+                                           ("No Note", ""))):
+            row = history.start_run(f"r{n}", "high_protein", None)
+            history.finish_run(row, "posted", 1, f"run r{n} [high_protein] status=posted\nposted: {title}" + (f"\nmodel notes: {note}" if note else ""))
+            recipe = make_recipe(title=title, tips=["Serve with rice."], source={"site": "a", "url": f"https://a.com/{n}/"})
+            history.add_sent(Recipe.model_validate(recipe), main_ingredient=None, run_id=f"r{n}", sent_at=datetime(2026, 10, 8, n, tzinfo=timezone.utc))
+        export_site(history, tmp_path / "site", FakeFetcher(), SGT, now=datetime(2026, 10, 9, tzinfo=SGT))
+    items = {i["title"]: i for i in json.loads((tmp_path / "site" / "daily.json").read_text(encoding="utf-8"))}
+    assert items["As Written"]["tips"] == ["Serve with rice."]
+    assert items["As Written"]["note"] == "Scaled from 4 servings to 2." and items["As Written"]["adapted"] is False
+    assert items["Reworked"]["note"] == "Swapped the pancetta for bacon, which FairPrice stocks." and items["Reworked"]["adapted"] is True
+    assert items["No Note"]["note"] == "" and items["No Note"]["adapted"] is False
+
+
 def test_safe_export_never_raises(tmp_path):
     safe_export(None, tmp_path / "site", FakeFetcher(), SGT)  # broken history: logged, not raised
     safe_export(None, None, FakeFetcher(), SGT)  # turned off

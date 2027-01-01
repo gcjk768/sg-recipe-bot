@@ -61,6 +61,19 @@ def test_happy_path_posts_and_records(settings, fixed_now):
         assert runs[0].status == "posted" and runs[0].posted == 1 and runs[0].category == "high_protein" and runs[0].theme == "post workout"
 
 
+def test_the_website_gets_the_run_note_with_the_recipe_and_on_one_line(settings, tmp_path):
+    """The feed was written before the run summary was stored, so the newest recipe had no note until the next post."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    settings.site_export_dir = tmp_path / "site"
+    llm = FakeLLM([reply_text([make_recipe()], notes="Halved to 2 servings;\nswapped the leek for spring onion.")])
+    pipeline, *_ = build(settings, llm, lambda: datetime.now(ZoneInfo("Asia/Singapore")))  # the feed keeps 90 days from today
+    report = pipeline.run(category="high_protein", theme="post workout")
+    assert report.status == "posted" and "model notes: Halved to 2 servings; swapped the leek for spring onion." in report.summary()
+    item = json.loads((tmp_path / "site" / "daily.json").read_text(encoding="utf-8"))[0]
+    assert item["note"] == "Halved to 2 servings; swapped the leek for spring onion." and item["adapted"] is True
+
+
 def test_second_run_sees_history_in_brief(settings, fixed_now):
     llm = FakeLLM([reply_text([make_recipe()]), reply_text([make_recipe(title="Second", source={"site": "s", "url": "https://x.com/2"})])])
     pipeline, tg, web, _ = build(settings, llm, fixed_now, web_routes={URL: FakeResponse(200, body=RECIPE_HTML), "https://x.com/2": FakeResponse(200, body=RECIPE_HTML)})
@@ -449,6 +462,95 @@ def test_run_daily_posts_each_meal_with_its_tag(settings, fixed_now, monkeypatch
     assert len(posts) == len(plan) and "#breakfast" in posts[0] and "#dinner" in posts[-2]
     with History(settings.db_path) as history:  # recorded against the scheduled date, so the loop won't rerun it
         assert len(history.runs_for_day(date(2026, 9, 28))) == len(plan)
+
+
+def test_run_daily_after_a_restart_carries_on_at_the_next_slot(settings, fixed_now):
+    """2026-12-14: a restart at 09:09, after the 08:00 post, dropped the bake, the salad and the appliance recipe."""
+    from datetime import timedelta
+
+    from recipebot.pipeline import DAILY_PAUSE
+    from recipebot.rotation import appliance_slots, daily_plan
+
+    settings.telegram_enabled = False
+    day = date(2026, 9, 29)
+    owed = [s for _, s in daily_plan(day)][1:] + appliance_slots(day)  # the meal ran before the restart
+    assert [s.category for s in owed][:2] == ["baking_cakes", "high_protein"] and len(owed) == 3
+    urls = [f"https://x.com/{i}" for i in range(len(owed))]
+    llm = FakeLLM([reply_text([make_recipe(title=f"Dish {i}", category=s.category, protein_per_serving_g=None, prep_minutes=5,
+                                           cook_minutes=10, total_minutes=15, source={"site": "s", "url": urls[i]})],
+                              category=s.category) for i, s in enumerate(owed)])
+    pipeline, _, _, sleeps = build(settings, llm, fixed_now, web_routes={u: FakeResponse(200, body=RECIPE_HTML) for u in urls})
+    row = pipeline.history.start_run("20260929-150000-high_protein", "high_protein", None, fixed_now() - timedelta(hours=1), run_day=day)
+    pipeline.history.finish_run(row, "posted", 1, "before the restart")
+    manual = pipeline.history.start_run("manual-20260929-153000-high_protein", "high_protein", None, run_day=day)
+    pipeline.history.finish_run(manual, "posted", 1, "an extra by hand: not one of the day's slots")
+    assert pipeline.planned_runs(day) == 4
+
+    reports = pipeline.run_daily(day)
+    assert [r.category for r in reports] == [s.category for s in owed] and all(r.status == "posted" for r in reports)
+    assert "category: baking_cakes\n" in llm.calls[0]["user"]  # not the meal again
+    assert sleeps == [DAILY_PAUSE - 3600, DAILY_PAUSE]  # the rest of the pause owed, the usual one, none before the appliance
+    with History(settings.db_path) as history:
+        assert len([r for r in history.runs_for_day(day) if not r.run_id.startswith("manual-")]) == 4
+    assert pipeline.run_daily(day) == [] and len(llm.calls) == 3  # a full day: nothing is run twice
+
+
+BAKE_URL = "https://bakes.example.com/banana-bread/"
+BAKE_NODE = {"@type": "Recipe", "name": "Banana Bread", "recipeIngredient": ["250 g plain flour", "3 ripe bananas", "1/2 tsp cinnamon"],
+             "recipeInstructions": ["Mash the bananas.", "Fold in the flour.", "Bake at 175 C for 60 minutes."]}
+BAKE_PAGE = f'<html><script type="application/ld+json">{json.dumps(BAKE_NODE)}</script><body>Ingredients</body></html>'
+
+
+def _bake(flour_g, **extra):
+    fields = dict(title="Banana Bread", category="baking_cakes", protein_per_serving_g=None, prep_minutes=15, cook_minutes=60,
+                  total_minutes=75, source={"site": "B", "url": BAKE_URL},
+                  ingredients=[{"item": "plain flour", "qty": flour_g, "unit": "g", "note": ""}])
+    return make_recipe(**{**fields, **extra})
+
+
+def _posted_flour(settings):
+    with History(settings.db_path) as history:
+        return history.sent_recipe_json(1)["ingredients"][0]["qty"]
+
+
+def test_a_bake_is_rewritten_from_the_pages_own_recipe_text(settings, fixed_now):
+    """2026-12-08 and 2027-01-01: the model could not open the page and wrote two bakes from memory."""
+    settings.telegram_enabled = False
+    llm = FakeLLM([reply_text([_bake(200)], category="baking_cakes"), reply_text([_bake(250)], category="baking_cakes")])
+    pipeline, _, web, _ = build(settings, llm, fixed_now, web_routes={BAKE_URL: FakeResponse(200, body=BAKE_PAGE)})
+    report = pipeline.run(category="baking_cakes", theme="Western bake, for example banana bread")
+    assert report.status == "posted" and report.model_calls == 2 and "page's own recipe text" in report.notes
+    second = llm.calls[1]
+    assert second["web_search"] is False  # nothing to search for: the page text is in the brief
+    assert f"candidate_pages:\nURL: {BAKE_URL}" in second["user"] and "- 250 g plain flour" in second["user"]
+    assert "already_sent:\nnone" in second["user"] and "theme: Write up the recipe on the candidate page" in second["user"]
+    assert _posted_flour(settings) == 250  # the page's quantity, not the one from memory
+    assert len(web.gets) == 1  # one request for the page check, the page text and the website photo
+
+
+@pytest.mark.parametrize("second_reply", [
+    "not json at all",
+    RuntimeError("claude -p timed out"),
+    reply_text([_bake(250, difficulty="hard")], category="baking_cakes"),  # breaks a rule
+    reply_text([_bake(250, source={"site": "B", "url": "https://bakes.example.com/another-bread/"})], category="baking_cakes"),  # another page
+])
+def test_a_failed_second_pass_never_costs_the_bake(settings, fixed_now, second_reply):
+    settings.telegram_enabled = False
+    llm = FakeLLM([reply_text([_bake(200)], category="baking_cakes"), second_reply])
+    pipeline, *_ = build(settings, llm, fixed_now, web_routes={BAKE_URL: FakeResponse(200, body=BAKE_PAGE)})
+    report = pipeline.run(category="baking_cakes")
+    assert report.status == "posted" and _posted_flour(settings) == 200
+    assert any("not rewritten from its page" in w for w in report.warnings)
+
+
+def test_only_bakes_with_readable_page_data_get_the_second_pass(settings, fixed_now):
+    settings.telegram_enabled = False
+    llm = FakeLLM([reply_text([_bake(200)], category="baking_cakes"), reply_text([make_recipe()])])
+    pipeline, *_ = build(settings, llm, fixed_now, web_routes={BAKE_URL: FakeResponse(200, body=RECIPE_HTML), URL: FakeResponse(200, body=BAKE_PAGE)})
+    bake = pipeline.run(category="baking_cakes")  # a page without schema.org Recipe data: nothing to rewrite from
+    assert bake.status == "posted" and bake.model_calls == 1 and any("not rewritten from its page" in w for w in bake.warnings)
+    meal = pipeline.run(category="high_protein")  # not a bake: one call, as before
+    assert meal.status == "posted" and meal.model_calls == 1
 
 
 def test_all_rejected_then_second_pick_posts(settings, fixed_now):

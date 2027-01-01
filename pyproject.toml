@@ -11,7 +11,6 @@ requires-python = ">=3.11"
 license = {text = "MIT"}
 dependencies = [
     "anthropic>=1.9,<2",
-    "curl_cffi>=0.7",
     "playwright==1.63.0",  # client for the NAS Playwright server (same version as its image)
     "yt-dlp",              # YouTube video recipes (Agent Reach backend)
     "bilibili-cli",        # Bilibili video recipe search (Agent Reach backend, no login)

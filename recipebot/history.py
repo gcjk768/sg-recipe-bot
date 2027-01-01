@@ -107,6 +107,13 @@ class History:
         if "run_day" not in columns:
             self.conn.execute("ALTER TABLE runs ADD COLUMN run_day TEXT")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_day ON runs(run_day)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_run_id ON runs(run_id)")  # site_export looks up each post's run
+        # Rows stored by an older normalise_url: bring url_norm up to date, so a page that comes back under
+        # another address (print view, locale twin) is recognised. Nothing to write once they match.
+        for row in self.conn.execute("SELECT id, url, url_norm FROM sent_recipes").fetchall():
+            norm = normalise_url(row["url"])
+            if norm != row["url_norm"]:
+                self.conn.execute("UPDATE sent_recipes SET url_norm = ? WHERE id = ?", (norm, row["id"]))
         # Older rows: derive the local date from started_at so the loop sees days that already ran.
         # Only with a known timezone: a UTC guess would be written once and never corrected.
         if self.tz is None:

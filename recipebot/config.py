@@ -144,7 +144,7 @@ class Settings:
     """After a restart, a missed post is still made up to this many hours after the post time."""
     log_level: str = "INFO"
     history_days: int = 90
-    history_max_lines: int = 150
+    history_max_lines: int = 450
     recent_mains: int = 7
     fetch_timeout_seconds: int = 20
     prompts_dir: Path | None = None
@@ -231,7 +231,7 @@ def load_settings() -> Settings:
         catch_up_hours=_catch_up_hours(_env_float("RECIPEBOT_CATCH_UP_HOURS", 6.0)),
         log_level=(_env("RECIPEBOT_LOG_LEVEL", "INFO") or "INFO").upper(),
         history_days=_env_int("RECIPEBOT_HISTORY_DAYS", 90),
-        history_max_lines=_env_int("RECIPEBOT_HISTORY_MAX_LINES", 150),
+        history_max_lines=_env_int("RECIPEBOT_HISTORY_MAX_LINES", 450),
         recent_mains=_env_int("RECIPEBOT_RECENT_MAINS", 7),
         fetch_timeout_seconds=_env_int("RECIPEBOT_FETCH_TIMEOUT", 20),
         prompts_dir=Path(prompts_dir) if prompts_dir else None,

@@ -23,6 +23,19 @@ def test_roundtrip_and_duplicate_checks(tmp_path):
         assert stored["cost_estimate"]["total_sgd"] == 9.5
 
 
+def test_old_rows_are_renormalised_so_a_print_view_twin_is_a_duplicate(tmp_path):
+    path = tmp_path / "h.sqlite"
+    with History(path) as history:
+        history.add_sent(_recipe(source={"site": "s", "url": "https://lianaskitchen.co.uk/wprm_print/thai-green-curry"}), main_ingredient="x", run_id="r")
+        # what the older normalise_url stored for that row
+        history.conn.execute("UPDATE sent_recipes SET url_norm = 'https://lianaskitchen.co.uk/wprm_print/thai-green-curry'")
+        history.conn.commit()
+        assert not history.has_url("https://lianaskitchen.co.uk/thai-green-curry/")
+    with History(path) as history:  # the next start brings the stored key up to date
+        assert history.has_url("https://lianaskitchen.co.uk/thai-green-curry/")
+        assert history.sent_urls() == {"https://lianaskitchen.co.uk/thai-green-curry"}
+
+
 def test_already_sent_window_and_cap(tmp_path):
     now = datetime(2026, 9, 29, 8, 0, tzinfo=timezone.utc)
     with History(tmp_path / "h.sqlite") as history:

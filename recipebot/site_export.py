@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from recipebot.textutil import format_qty
+from recipebot.textutil import format_qty, single_line
 from recipebot.web import extract_recipe_jsonld, page_rating
 
 log = logging.getLogger(__name__)
@@ -124,6 +124,18 @@ def _write_json(path: Path, data: Any) -> None:
 
 KEEP_DAYS = 90  # the owner, 2026-10-09: older recipes leave the website unless saved (saved ones live in the browser)
 
+# That line only. The line after it in a run summary can be an error message, and this page is public.
+_NOTE = re.compile(r"^model notes: (.*)$", re.MULTILINE)
+# ponytail: keywords over the model's free-text note; a field in the reply contract if the flag misfires.
+_ADAPTED = re.compile(r"swapp|replac|instead of|in place of|left out|dropped|omitt|adapted|my own|\bi used|reduced|increased|trimmed", re.IGNORECASE)
+
+
+def run_note(detail: str | None) -> str:
+    """What the model said about a post (scaled, swapped an ingredient, could not open the page), taken
+    from the run summary stored in runs.detail. The family page shows it, so a changed recipe says so."""
+    found = _NOTE.search(detail or "")
+    return single_line(found.group(1))[:300] if found else ""
+
 
 def export_site(history, out_dir: Path, fetcher, tz: tzinfo, now: datetime | None = None) -> int:
     """Writes daily.json from the history table; returns the number of recipes written."""
@@ -134,11 +146,13 @@ def export_site(history, out_dir: Path, fetcher, tz: tzinfo, now: datetime | Non
     except (OSError, ValueError):
         images = {}
     rows = history.conn.execute(
-        "SELECT sent_at, title, url, recipe_json, category FROM sent_recipes ORDER BY sent_at DESC, id DESC"
+        "SELECT sent_at, title, url, recipe_json, category, "
+        "(SELECT detail FROM runs WHERE runs.run_id = sent_recipes.run_id ORDER BY id DESC LIMIT 1) "
+        "FROM sent_recipes ORDER BY sent_at DESC, id DESC"
     ).fetchall()
     cutoff = ((now or datetime.now(tz)) - timedelta(days=KEEP_DAYS)).date().isoformat()
     items, seen, fetched = [], set(), False
-    for sent_at, title, url, recipe_json, category in rows:
+    for sent_at, title, url, recipe_json, category, run_detail in rows:
         if url in seen or not url.startswith("https://"):
             continue
         if datetime.fromisoformat(sent_at).astimezone(tz).date().isoformat() < cutoff:
@@ -155,7 +169,11 @@ def export_site(history, out_dir: Path, fetcher, tz: tzinfo, now: datetime | Non
             r = json.loads(recipe_json)
         except ValueError:
             r = {}
+        note = run_note(run_detail)
         items.append({
+            "tips": [single_line(t) for t in r.get("tips") or [] if t][:2],
+            "note": note,
+            "adapted": bool(_ADAPTED.search(note)),
             "cuisine": kitchen(r.get("cuisine", "")),
             "origin": (r.get("cuisine") or "")[:60],
             "tags": recipe_tags(category or "", r),

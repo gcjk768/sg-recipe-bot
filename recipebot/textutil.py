@@ -17,8 +17,24 @@ def normalise_title(title: str) -> str:
     return _WS.sub(" ", text).strip()
 
 
+_LOCALE = re.compile(r"[a-z]{2}[-_][a-z]{2}", re.IGNORECASE)  # en_us, en-GB
+_PRINT_VIEWS = {"wprm_print"}  # WP Recipe Maker's print view of a recipe
+
+
+def _page_path(path: str) -> str:
+    """The path without a print-view segment or a leading locale ('/us/en_us/...', '/en-gb/...'), so the
+    same recipe under another address counts as the same page. Site ids ('-r00699') are left alone."""
+    parts = [p for p in path.split("/") if p and p.lower() not in _PRINT_VIEWS]
+    if len(parts) > 1 and _LOCALE.fullmatch(parts[0]):
+        parts = parts[1:]
+    elif len(parts) > 2 and len(parts[0]) == 2 and parts[0].isalpha() and _LOCALE.fullmatch(parts[1]):
+        parts = parts[2:]
+    return "/" + "/".join(parts)
+
+
 def normalise_url(url: str) -> str:
-    """Lowercase scheme and host, drop fragment and tracking parameters, drop a trailing slash."""
+    """Lowercase scheme and host, drop fragment and tracking parameters, drop a trailing slash,
+    a print-view segment and a leading locale."""
     try:
         parts = urlsplit(url.strip())
     except ValueError:
@@ -28,8 +44,7 @@ def normalise_url(url: str) -> str:
     if host.startswith("www."):
         host = host[4:]
     query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if not k.lower().startswith(_TRACKING_PARAMS)]
-    path = parts.path.rstrip("/") or "/"
-    return urlunsplit((scheme, host, path, urlencode(query), ""))
+    return urlunsplit((scheme, host, _page_path(parts.path), urlencode(query), ""))
 
 
 def format_qty(qty: float) -> str:

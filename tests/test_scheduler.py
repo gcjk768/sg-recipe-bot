@@ -5,7 +5,7 @@ from datetime import date, datetime, time, timedelta
 import pytest
 
 from recipebot.history import History
-from recipebot.scheduler import DONE, NONE, UNFINISHED, Shutdown, day_status, install_signal_handlers, next_run_at, run_forever, wait_until
+from recipebot.scheduler import DONE, NONE, PARTIAL, UNFINISHED, Shutdown, day_status, install_signal_handlers, next_run_at, run_forever, wait_until
 from tests.conftest import SGT
 
 
@@ -284,6 +284,40 @@ def _seed(history, day, status="posted"):
     row = history.start_run(f"seed-{day}", "soups", None, run_day=day)
     if status != "running":
         history.finish_run(row, status, 1 if status == "posted" else 0, "seed")
+
+
+class PlannedPipeline(StubPipeline):
+    """A day of three runs, like the real pipeline: run_daily carries on after the rows already recorded."""
+
+    def planned_runs(self, day):
+        return 3
+
+    def run_daily(self, day):
+        for _ in range(len(self.history.runs_for_day(day)), 3):
+            self.run(day=day)
+
+
+def test_restart_mid_day_resumes_the_slots_still_owed(settings, history):
+    """2026-12-14: a restart at 09:09, after the 08:00 post, dropped the bake, the salad and the appliance recipe."""
+    _seed(history, date(2026, 9, 29))  # the first slot ran before the restart
+    clock, sleep = _clock(datetime(2026, 9, 29, 17, 9, 0, tzinfo=SGT))  # post time 16:00, catch-up window still open
+    pipeline = PlannedPipeline(history)
+    assert day_status(pipeline, date(2026, 9, 29)) == PARTIAL
+    run_forever(pipeline, settings, sleep=sleep, now=lambda: clock["now"], max_runs=2)
+    assert pipeline.days == [date(2026, 9, 29)] * 2 + [date(2026, 9, 30)] * 3  # the two owed today, then tomorrow in full
+    assert day_status(pipeline, date(2026, 9, 29)) == DONE and pipeline.alerts == []
+
+
+def test_a_partial_day_is_not_resumed_after_the_window_or_when_complete(settings, history):
+    _seed(history, date(2026, 9, 29))
+    clock, sleep = _clock(datetime(2026, 9, 29, 23, 30, 0, tzinfo=SGT))  # window closed: too late to post
+    pipeline = PlannedPipeline(history)
+    run_forever(pipeline, settings, sleep=sleep, now=lambda: clock["now"], max_runs=1)
+    assert pipeline.days == [date(2026, 9, 30)] * 3 and pipeline.alerts == []
+    clock, sleep = _clock(datetime(2026, 9, 30, 17, 0, 0, tzinfo=SGT))  # a restart after a full day: nothing to resume
+    again = PlannedPipeline(history)
+    run_forever(again, settings, sleep=sleep, now=lambda: clock["now"], max_runs=1)
+    assert again.days == [date(2026, 10, 1)] * 3
 
 
 def test_restart_after_the_window_on_the_same_day_is_reported_once(settings, history):

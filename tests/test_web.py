@@ -3,6 +3,7 @@ import json
 import pytest
 
 from recipebot.web import (
+    USER_AGENT,
     Fetcher,
     extract_recipe_jsonld,
     is_homepage,
@@ -106,7 +107,28 @@ def test_fetcher_success_and_headers():
     assert result.ok and result.status == 200 and result.final_url == "https://a.com/r/" and "Ingredients" in result.text
     call = session.gets[0]
     assert call["timeout"] == 5 and call["allow_redirects"] is True and call["stream"] is True
-    assert "User-Agent" not in call["headers"]  # the Chrome impersonating session sets a matching one
+    # the owner's scraping rule: the client says what it is. A generic name, no browser identity.
+    agent = call["headers"]["User-Agent"]
+    assert agent == USER_AGENT and not any(word in agent for word in ("Mozilla", "Chrome", "Safari", "recipebot"))
+
+
+def test_default_session_is_plain_requests_not_a_browser_impersonation():
+    session = Fetcher().session
+    assert type(session).__module__.startswith("requests") and not hasattr(session, "impersonate")
+
+
+def test_a_page_read_once_is_not_requested_again_but_failures_are():
+    from recipebot.web import RECENT_PAGES
+
+    pages = {f"https://a.com/{i}": FakeResponse(200, body="<p>Ingredients</p>") for i in range(RECENT_PAGES + 1)}
+    session = FakeSession({**pages, "https://a.com/gone": FakeResponse(404, body="gone")})
+    fetcher = Fetcher(session=session)
+    assert fetcher.fetch("https://a.com/0").ok and fetcher.fetch("https://a.com/0").ok and len(session.gets) == 1
+    assert fetcher.fetch("https://a.com/gone").status == 404 and fetcher.fetch("https://a.com/gone").status == 404
+    assert len(session.gets) == 3  # a failure is not kept: the next ask goes out again
+    for url in pages:
+        fetcher.fetch(url)
+    assert len(fetcher.recent) == RECENT_PAGES and "https://a.com/0" not in fetcher.recent  # the oldest page makes room
 
 
 def test_fetcher_caps_bytes_and_handles_bad_encoding():
@@ -189,13 +211,40 @@ def test_browser_fallback_only_on_403_and_keeps_blocked_pages_blocked(monkeypatc
         return web.FetchResult(url=url, final_url=url, status=200, text="<p>ingredients</p>")
 
     monkeypatch.setattr(web, "browser_fetch", fake_browser)
-    routes = {u: FakeResponse(403, body="Forbidden") for u in ("https://a.com/x", "https://a.com/still")}
+    routes = {u: FakeResponse(403, body="Forbidden") for u in ("https://a.com/x", "https://b.com/still")}
     routes["https://a.com/ok"] = FakeResponse(200, body="<p>ingredients</p>")
+    routes["https://c.com/refused"] = FakeResponse(406, body="Not Acceptable")  # a firewall that dislikes scripts
     f = web.Fetcher(session=FakeSession(routes), browser_ws="ws://playwright:3000/")
     assert f.fetch("https://a.com/x").status == 200
-    assert f.fetch("https://a.com/still").status == 403
-    assert f.fetch("https://a.com/ok").status == 200 and calls == ["https://a.com/x", "https://a.com/still"]
+    assert f.fetch("https://b.com/still").status == 403
+    assert f.fetch("https://a.com/ok").status == 200 and calls == ["https://a.com/x", "https://b.com/still"]
+    assert f.fetch("https://c.com/refused").status == 200 and calls[-1] == "https://c.com/refused"
     assert web.Fetcher(session=FakeSession(routes)).browser_ws is None  # tests and the PC: no browser
+
+
+def test_a_429_or_a_captcha_stops_the_site_for_this_process(monkeypatch):
+    """the owner's scraping rule: stop on a captcha or a 429, also in the NAS browser. No second request."""
+    from recipebot import web
+    browser_calls = []
+
+    def fake_browser(url, ws, timeout=45):
+        browser_calls.append(url)
+        return web.FetchResult(url=url, final_url=url, status=403, text="<title>Just a moment...</title> cf_chl")
+
+    monkeypatch.setattr(web, "browser_fetch", fake_browser)
+    session = FakeSession({
+        "https://limited.com/a": FakeResponse(429, body="slow down"), "https://limited.com/b": FakeResponse(200, body="<p>ingredients</p>"),
+        "https://walled.com/a": FakeResponse(403, body="Forbidden"), "https://walled.com/b": FakeResponse(200, body="<p>ingredients</p>"),
+        "https://fine.com/a": FakeResponse(200, body="<p>ingredients</p>"),
+    })
+    f = web.Fetcher(session=session, browser_ws="ws://playwright:3000/")
+    assert f.fetch("https://limited.com/a").status == 429 and browser_calls == []  # a 429 is never retried in the browser
+    assert f.fetch("https://limited.com/b").status == 429  # the site is left alone, whatever the page
+    first = f.fetch("https://walled.com/a")
+    again = f.fetch("https://walled.com/b")
+    assert first.status == again.status == 403 and web.is_bot_wall(again) and browser_calls == ["https://walled.com/a"]
+    assert [g["url"] for g in session.gets] == ["https://limited.com/a", "https://walled.com/a"]
+    assert f.fetch("https://fine.com/a").ok  # other sites are untouched
 
 
 def test_browser_challenge_words():

@@ -24,6 +24,26 @@ def test_normalise_url_variants_collapse():
     assert normalise_url("https://example.com/r?id=5&utm_medium=x") == "https://example.com/r?id=5"
 
 
+@pytest.mark.parametrize(
+    "twin,page",
+    [  # the same page under another address, each one posted twice before 2027-01-01
+        ("https://lianaskitchen.co.uk/wprm_print/pressure-cooker-thai-green-curry", "https://lianaskitchen.co.uk/pressure-cooker-thai-green-curry/"),
+        ("https://www.vitamix.com/ca/en_us/recipes/tomato-soup-r00432", "https://www.vitamix.com/us/en_us/recipes/tomato-soup-r00432"),
+        ("https://www.vitamix.com/vr/en_us/recipes/green-smoothie", "https://www.vitamix.com/ca/en_us/recipes/green-smoothie"),
+        ("https://www.example.com/en-gb/recipes/scones", "https://www.example.com/recipes/scones"),
+    ],
+)
+def test_normalise_url_print_views_and_locale_twins_collapse(twin, page):
+    assert normalise_url(twin) == normalise_url(page)
+
+
+def test_normalise_url_keeps_real_path_words():
+    # two-letter words that are not a locale pair stay: a path is only trimmed when a locale tag is in it
+    assert normalise_url("https://example.com/uk/recipes/scones") != normalise_url("https://example.com/recipes/scones")
+    assert normalise_url("https://example.com/us/en_us") != normalise_url("https://example.com/ca/en_us")  # never trimmed to nothing
+    assert normalise_url("https://example.com/recipes/en-gb-style-scones").endswith("/recipes/en-gb-style-scones")
+
+
 @pytest.mark.parametrize("qty,expected", [(400, "400"), (400.0, "400"), (0.5, "0.5"), (1.25, "1.25"), (2.0, "2"), (0.333, "0.33")])
 def test_format_qty(qty, expected):
     assert format_qty(qty) == expected

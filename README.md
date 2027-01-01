@@ -30,8 +30,9 @@ dropped, not patched, so nothing reaches the channel unless it passed.
   URL or title against history or within the run. A recipe that fails one check is dropped and
   the others still go through.
 - **Source links are checked against the live page, not trusted.** `recipebot/web.py` fetches the
-  URL with `curl_cffi` Chrome TLS impersonation, because plain `requests` gets 403'd by Cloudflare's
-  TLS fingerprinting. It then requires HTTP 200, no redirect to the homepage, and either
+  URL with plain `requests` under an honest, generic client name. A page that refuses a script
+  (403, 406 or 412) gets one try in a plain Playwright browser; a captcha or a 429 stops that site
+  for the rest of the process, and nothing is done to get around it. It then requires HTTP 200, no redirect to the homepage, and either
   schema.org `Recipe` JSON-LD or ingredient markup. A page behind a bot wall is kept, but logged as
   unverified. That trade-off is documented in the code.
 - **Retries are designed to prevent double posts.** `recipebot/telegram.py` retries 429 (honouring
@@ -72,7 +73,7 @@ The numbers match the diagram.
    app fetches your own URL lists and passes the schema.org data instead.
 5. **Parse** the JSON reply (one retry with the error appended).
 6. **Validate** each recipe against the rules above plus history dedupe.
-7. **Verify the source URL** over HTTPS with a browser TLS fingerprint.
+7. **Verify the source URL** over HTTPS (honest client name, a plain browser as the fallback).
 8. **Render** the survivors as Telegram HTML with estimated calories, macros and S$ cost, plus
    `#breakfast/#lunch/#dinner/#supper` tags.
 9. **Hand off** to the Telegram client.
@@ -93,7 +94,7 @@ sequenceDiagram
     P->>C: system prompt + brief
     C-->>P: JSON recipes
     P->>P: parse + validate (drop failures)
-    P->>W: GET source URL (Chrome TLS)
+    P->>W: GET source URL
     W-->>P: 200 + schema.org Recipe
     P->>T: sendMessage (HTML)
     P->>DB: record sent / finish run
@@ -106,10 +107,10 @@ sequenceDiagram
 | Language | Python 3.11+ |
 | LLM | Claude via `claude -p` (Claude Code CLI), or the Anthropic Python SDK |
 | Data validation | pydantic v2 |
-| HTTP | `curl_cffi` (Chrome impersonation) for page checks, `requests` for the Telegram Bot API |
+| HTTP | `requests` for page checks (Playwright browser as the fallback) and for the Telegram Bot API |
 | State | SQLite (`sent_recipes`, `runs`) on a bind-mounted volume |
 | Delivery | Telegram Bot API, HTML parse mode, forum topics |
-| Runtime | Docker Compose on a Synology NAS (Dockge), `restart: unless-stopped`, `init: true`, capped json-file logs |
+| Runtime | Docker Compose on a UGREEN NAS, `restart: unless-stopped`, `init: true`, capped json-file logs |
 | Tests | pytest, no network |
 
 ## Getting started
@@ -240,7 +241,7 @@ recipebot/
   parsing.py       JSON extraction + top-level contract
   models.py        pydantic models for the reply
   validate.py      the hard checks (drop, never patch)
-  web.py           curl_cffi fetcher, bot-wall detection, schema.org extraction
+  web.py           page fetcher (requests, browser fallback), bot-wall detection, schema.org extraction
   render.py        Telegram HTML template
   telegram.py      Bot API client (429/5xx retries, no blind resend)
   history.py       SQLite: sent_recipes, runs

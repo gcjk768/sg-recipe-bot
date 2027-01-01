@@ -96,35 +96,68 @@ def browser_fetch(url: str, ws_url: str, timeout: float = 45) -> "FetchResult":
     return FetchResult(url=url, final_url=final_url, status=status, text=html)
 
 
+USER_AGENT = "link-checker/1.0 (+python-requests)"
+"""the owner's scraping rule: the client says what it is. A generic name, no browser identity, no project or
+personal name. (Until 2027-01-01 this was curl_cffi posing as Chrome, which that rule forbids.)"""
+BROWSER_STATUSES = (403, 406, 412)  # refused as a script: one try in the plain NAS browser (412 is Bilibili's block)
+BLOCKED_STATUSES = (403, 412, 429)  # what browser_fetch hands back when the browser is turned away too
+RECENT_PAGES = 8  # pages kept in memory, about a day's posts
+
+
 class Fetcher:
     """Thin wrapper around a requests style session so tests can swap in a fake."""
 
     def __init__(self, session: Any | None = None, *, timeout: float = 20, max_bytes: int = 2_000_000,
                  browser_ws: str | None = None):
-        # A 403 or bot wall is retried once in the NAS Playwright browser when PLAYWRIGHT_WS_URL is
+        # A refusal or bot wall is retried once in the NAS Playwright browser when PLAYWRIGHT_WS_URL is
         # set (the owner, 2026-10-08). Tests pass a fake session and get no browser.
         self.browser_ws = browser_ws if browser_ws is not None else (None if session is not None else os.environ.get("PLAYWRIGHT_WS_URL"))
         if session is None:
-            # A Chrome TLS fingerprint: many recipe sites 403 the plain `requests` handshake.
-            from curl_cffi import requests as cffi_requests
+            import requests
 
-            session = cffi_requests.Session(impersonate="chrome")
+            session = requests.Session()
         self.session = session
         self.timeout = timeout
         self.max_bytes = max_bytes
+        # ponytail: in memory, so a restart forgets it; a file under /data if a site must stay off for good.
+        self.stopped: dict[str, FetchResult] = {}
+        """Sites that answered 429 or turned the NAS browser away too: left alone for the rest of this process."""
+        self.recent: dict[str, FetchResult] = {}
+        """The last few pages read. One post asks for its page three times (check, rewrite, photo): one request."""
 
     def fetch(self, url: str) -> FetchResult:
+        if url in self.recent:
+            return self.recent[url]
+        host = urlsplit(url).netloc.lower()
+        held = self.stopped.get(host)
+        if held is not None:
+            return FetchResult(url=url, final_url=url, status=held.status, text=held.text)
+        result = self._fetch_once(url, host)
+        if result.ok:
+            self.recent[url] = result
+            while len(self.recent) > RECENT_PAGES:
+                del self.recent[next(iter(self.recent))]  # oldest first
+        return result
+
+    def _fetch_once(self, url: str, host: str) -> FetchResult:
         result = self._fetch(url)
-        if self.browser_ws and (result.status in (403, 412) or is_bot_wall(result)):  # 412: Bilibili's block
+        browsed = None
+        if self.browser_ws and (result.status in BROWSER_STATUSES or is_bot_wall(result)):
             browsed = browser_fetch(url, self.browser_ws)
             if browsed.error is None:
                 log.info("browser fallback for %s: HTTP %s", url, browsed.status)
-                return browsed
-            log.warning("browser fallback failed for %s: %s", url, browsed.error)
+                result = browsed
+            else:
+                log.warning("browser fallback failed for %s: %s", url, browsed.error)
+        if result.status == 429 or (browsed is result and result.status in BLOCKED_STATUSES):
+            log.warning("%s answered HTTP %s%s: leaving the site alone until the next restart",
+                        host, result.status, " in the NAS browser too" if browsed is result else "")
+            self.stopped[host] = FetchResult(url=url, final_url=url, status=result.status, text=result.text[:20000])
         return result
 
     def _fetch(self, url: str) -> FetchResult:
         headers = {
+            "User-Agent": USER_AGENT,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-SG,en;q=0.9,zh;q=0.8",
         }

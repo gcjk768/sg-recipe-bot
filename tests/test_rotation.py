@@ -96,3 +96,27 @@ def test_every_day_ends_with_a_different_chicken_breast_salad():
     last = [daily_plan(d)[-1] for d in days]
     assert all(m == "breakfast" and s.category == "high_protein" and "chicken breast salad" in s.theme for m, s in last)
     assert len({s.theme for _, s in last}) == len(CHICKEN_SALADS)  # every style once before any repeats
+    # 2027-01-01: 60 salads were out and the 15 styles kept coming round (9 of 29 salad slots failed in a month)
+    assert len(CHICKEN_SALADS) >= 30 and len(set(CHICKEN_SALADS)) == len(CHICKEN_SALADS)
+    assert all("rather than return an error" in s.theme for _, s in last)  # a way out when the style is used up
+
+
+def test_meal_theme_gives_the_style_as_a_preference_not_a_rule():
+    """39 of 48 high protein posts had been reworked by the model to fit a forced protein and cuisine pair."""
+    from recipebot.rotation import PROTEINS, STYLES, daily_plan
+    meal, slot = daily_plan(date(2026, 10, 1))[0]
+    assert slot.theme.startswith(f"{meal} meal prep for workouts, built around ")
+    assert any(p in slot.theme for p in PROTEINS) and any(f"{s} style is a preference" in slot.theme for s in STYLES)
+    assert "pick another dish rather than change" in slot.theme
+
+
+def test_appliance_theme_walks_through_an_idea_list():
+    from recipebot.rotation import APPLIANCES, appliance_slots
+    themes: dict[str, list[str]] = {}
+    for i in range(3 * 4):  # four turns for each appliance
+        slot = appliance_slots(date(2026, 10, 1) + timedelta(days=i))[0]
+        themes.setdefault(slot.category, []).append(slot.theme)
+    assert len(themes) == 3
+    for category, seen in themes.items():
+        assert len(set(seen)) == 4 and all(", for example " in t for t in seen), category  # a new idea every turn
+    assert all(len(ideas) >= 8 and len(set(ideas)) == len(ideas) for _, _, ideas in APPLIANCES)

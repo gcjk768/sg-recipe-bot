@@ -8,6 +8,8 @@ before every attempt, so:
   (`recipebot run`, run ids starting with "manual-") never count, so they can't cancel the daily update;
 * a run that was killed half way is reported to the admin chat and not repeated, because the
   first half may already be in the channel;
+* a day cut short by a restart (fewer run rows than Pipeline.planned_runs) is carried on at its next
+  slot inside the same catch up window, so a mid-day restart no longer costs the rest of the day;
 * a run that fails before it can record itself is not retried in a loop; the next attempt is
   tomorrow's;
 * every date whose post time passed without a run (the bot was down, the NAS was asleep) is
@@ -36,7 +38,7 @@ LATE_GRACE = timedelta(minutes=15)
 FRESH_MIN_GAP = timedelta(hours=12)
 """On a brand new database, a catch-up post is skipped when the next scheduled post is closer than this."""
 
-NONE, DONE, UNFINISHED = "none", "done", "unfinished"
+NONE, DONE, UNFINISHED, PARTIAL = "none", "done", "unfinished", "partial"
 
 
 class Shutdown(BaseException):
@@ -81,8 +83,9 @@ def wait_until(target: datetime, *, now: Callable[[], datetime], sleep: Callable
 
 
 def day_status(pipeline: Pipeline, day: date) -> str:
-    """NONE when nothing ran for the date, DONE when a run finished (whatever its outcome),
-    UNFINISHED when the only rows are runs that started and never finished."""
+    """NONE when nothing ran for the date, PARTIAL when fewer runs are recorded than the day plans (a
+    restart mid-day), DONE when a run finished (whatever its outcome), UNFINISHED when the only rows are
+    runs that started and never finished."""
     try:
         runs = pipeline.history.runs_for_day(day)
     except Exception:  # noqa: BLE001 - a broken database is reported by the run itself
@@ -91,6 +94,9 @@ def day_status(pipeline: Pipeline, day: date) -> str:
     runs = [r for r in runs if not (r.run_id or "").startswith(MANUAL_PREFIX)]  # extras don't cancel the daily update
     if not runs:
         return NONE
+    planned = getattr(pipeline, "planned_runs", None)  # test stubs plan one run a day
+    if planned is not None and len(runs) < planned(day):
+        return PARTIAL
     if any(not r.unfinished for r in runs):
         return DONE
     return UNFINISHED
@@ -212,10 +218,11 @@ def run_forever(
         ))
 
     def consider(day: date, why: str) -> bool:
-        """Runs `day` unless it was already attempted or recorded. Returns True when it ran."""
+        """Runs `day` unless it was already attempted or recorded; a day cut short by a restart is
+        carried on (Pipeline.run_daily skips the slots that have a run row). Returns True when it ran."""
         current = status(day)
-        if current == NONE:
-            log.info("%s: running for %s", why, day)
+        if current in (NONE, PARTIAL):
+            log.info("%s: %s %s", why, "running for" if current == NONE else "carrying on with", day)
             run_day(day)
             return True
         if current == UNFINISHED:
@@ -246,7 +253,7 @@ def run_forever(
             target = next_run_at(current, settings.post_time)
             for _ in range(MAX_SKIP_DAYS):
                 day_state = status(target.date())
-                if day_state == NONE:
+                if day_state in (NONE, PARTIAL):
                     break
                 if day_state == UNFINISHED:
                     report_unfinished(target.date())
@@ -268,8 +275,7 @@ def run_forever(
 
 def _safe_run(pipeline: Pipeline, day: date) -> None:
     try:
-        # ponytail: a restart mid-batch skips the rest of that day (the date already has runs); per-slot tracking if that bites.
-        pipeline.run_daily(day)
+        pipeline.run_daily(day)  # a day cut short by a restart carries on at its next slot (Pipeline._resume_point)
     except Exception:  # noqa: BLE001 - pipeline.run already catches, this is belt and braces
         log.exception("scheduled run crashed")
 
