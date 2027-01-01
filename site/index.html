@@ -730,11 +730,12 @@ const jumpTo = (el, center = false) => {
 };
 const https = u => /^https:\/\//.test(u || "");
 
-// Builds an element; text is always set as textContent, never parsed as HTML.
+// Builds an element; text is always set as textContent, never parsed as HTML. A link that is not http(s) or
+// a # address (javascript:, data:) is left out: a saved list can hold anything. Checked by scripts/site_check.py.
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
-    if (v == null) continue;
+    if (v == null || ((k === "href" || k === "src") && !/^(https?:\/\/|#)/i.test(v))) continue;
     if (k === "text") el.textContent = v; else if (k.startsWith("on")) el.addEventListener(k.slice(2), v); else el.setAttribute(k, v);
   }
   el.append(...kids.filter(Boolean));
